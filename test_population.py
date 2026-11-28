@@ -140,7 +140,7 @@ class PopulationTests(unittest.TestCase):
         distances=[sum((a-b)**2 for a,b in zip(stack.position,game.player_position)) for stack in stacks]
         self.assertEqual(distances,sorted(distances))
         self.assertTrue(any(stack.item.template in EXTRA_ITEMS for stack in stacks[:12]))
-        self.assertEqual(len(stacks),56)
+        self.assertEqual(len(stacks),60)
 
     def test_crossing_cell_edge_near_touchdown_does_not_duplicate_first_wave(self):
         game=ready_game()
@@ -166,13 +166,16 @@ class PopulationTests(unittest.TestCase):
         population=WorldPopulation(ControlSession(game),Sparse(),extra_items=True,vehicles=False)
         population.tick()
         generated=[s for entity,s in game.ground_loot.stacks.items() if entity in population.auto_item_ids]
-        self.assertEqual(len(generated),26)
+        self.assertEqual(len(generated),30)
         extras=[s for s in generated if s.item.template in EXTRA_ITEMS]
-        self.assertEqual(len(extras),24)
-        for predicate in (lambda v:v.slot==11,lambda v:v.kind==5,lambda v:v.kind==4,
+        self.assertEqual(len(extras),28)
+        for predicate in (lambda v:v.slot==11,lambda v:v.kind==5,
+                          lambda v:v.kind==4 and v.part_index==2,
+                          lambda v:v.kind==4 and v.part_index!=2,
                           lambda v:v.kind==7,lambda v:v.slot==10,lambda v:v.slot==12):
             self.assertEqual(sum(predicate(EXTRA_ITEMS[s.item.template]) for s in extras),4)
         self.assertIn(40305,[s.item.template for s in extras])
+        self.assertTrue({40303,40304}.intersection(s.item.template for s in extras))
         self.assertTrue(all(s.position[2]==7010 and ((s.position[0]-100100)**2+(s.position[1]-200100)**2)**.5<=46 for s in extras))
 
     def test_client_ground_survey_rejects_air_and_distant_height_claims(self):

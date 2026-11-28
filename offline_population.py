@@ -16,6 +16,13 @@ from offline_vehicles import SPAWNABLE_LAND_VEHICLES as LAND_VEHICLES
 import struct
 
 
+OPTIC_TEMPLATES = tuple(template for template, spec in EXTRA_ITEMS.items()
+                        if spec.kind == 4 and spec.part_index == 2)
+OTHER_ATTACHMENT_TEMPLATES = tuple(template for template, spec in EXTRA_ITEMS.items()
+                                   if spec.kind == 4 and spec.part_index != 2)
+PILE_EXTRA_TEMPLATES = (*sorted(EXTRA_ITEMS), *OPTIC_TEMPLATES, *OTHER_ATTACHMENT_TEMPLATES)
+
+
 class WorldPopulation:
     CELL = 15000  # centimetres
     MIN_CELL_TRAVEL = 3000
@@ -166,7 +173,7 @@ class WorldPopulation:
                 game.inventory.next_uid+=1
                 stacks=[gun,ammo]
                 if self.extra_items:
-                    template=rng.choice(sorted(EXTRA_ITEMS));spec=EXTRA_ITEMS[template]
+                    template=rng.choice(PILE_EXTRA_TEMPLATES);spec=EXTRA_ITEMS[template]
                     extra=world.add(Item(spec.kind,template,game.inventory.next_uid,1),
                                     (spot[0],spot[1]+45,spot[2]))
                     game.inventory.next_uid+=1;stacks.append(extra)
@@ -240,14 +247,22 @@ class WorldPopulation:
                 new_loot.extend((gun,ammo))
             if self.extra_items:
                 extra_number=0
-                groups=([i for i,v in EXTRA_ITEMS.items() if v.slot==11],
-                        [i for i,v in EXTRA_ITEMS.items() if v.kind==5],
-                        [i for i,v in EXTRA_ITEMS.items() if v.kind==4],
-                        [i for i,v in EXTRA_ITEMS.items() if v.kind==7],
-                        [i for i,v in EXTRA_ITEMS.items() if v.slot==10],
-                        [i for i,v in EXTRA_ITEMS.items() if v.slot==12])
-                for choices in groups:
-                    for number in range(self.EXTRA_PER_GROUP):
+                # Give each area a red dot and a 2x or 4x scope. Fill the
+                # existing gear quotas before spending space on extra parts.
+                groups = (
+                    ([i for i, spec in EXTRA_ITEMS.items() if spec.slot == 11], self.EXTRA_PER_GROUP),
+                    ([i for i, spec in EXTRA_ITEMS.items() if spec.kind == 5], self.EXTRA_PER_GROUP),
+                    ((40305,), 1),
+                    ((40303, 40304), 1),
+                    (OTHER_ATTACHMENT_TEMPLATES, 2),
+                    ([i for i, spec in EXTRA_ITEMS.items() if spec.kind == 7], self.EXTRA_PER_GROUP),
+                    ([i for i, spec in EXTRA_ITEMS.items() if spec.slot == 10], self.EXTRA_PER_GROUP),
+                    ([i for i, spec in EXTRA_ITEMS.items() if spec.slot == 12], self.EXTRA_PER_GROUP),
+                    (OPTIC_TEMPLATES, 2),
+                    (OTHER_ATTACHMENT_TEMPLATES, 2),
+                )
+                for choices, count in groups:
+                    for _ in range(count):
                         if len(world.stacks)>=self.AUTO_GROUND_CAP:
                             break
                         if not loot_spots:
@@ -263,10 +278,7 @@ class WorldPopulation:
                         spot=(anchor[0]+round(radius*math.cos(angle)),
                               anchor[1]+round(radius*math.sin(angle)),anchor[2])
                         extra_number+=1
-                        # Each region attempts a common M4-compatible optic;
-                        # two unconstrained draws could both be non-optics.
-                        template=(40305 if number==0 and 40305 in choices else
-                                  rng.choice((40303,40304)) if number==1 and 40305 in choices else rng.choice(choices))
+                        template=rng.choice(choices)
                         spec=EXTRA_ITEMS[template]
                         quantity=rng.randint(2,5) if spec.kind==7 else 1
                         item=world.add(Item(spec.kind,template,game.inventory.next_uid,quantity),spot)

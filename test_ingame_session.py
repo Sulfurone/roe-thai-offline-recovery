@@ -374,7 +374,7 @@ class IngameSessionTests(unittest.TestCase):
                     pending_clock=None
                     if population:
                         generated=[]
-                        while len(generated)<69:
+                        while len(generated)<73:
                             row=receive_raw()
                             if row[0]==0x4816:
                                 self.assertIsNone(pending_clock,'Readiness clock sent twice')
@@ -383,7 +383,7 @@ class IngameSessionTests(unittest.TestCase):
                                 life_packets.append(row[1])
                             else:generated.append(row)
                         self.assertEqual([m for m, _ in generated],
-                            [0x821]*56 + [0x654b, 0x6554, 0x656e]*3 + [0x565, 0xbe7, 0x1069, 0x27])
+                            [0x821]*60 + [0x654b, 0x6554, 0x656e]*3 + [0x565, 0xbe7, 0x1069, 0x27])
                         bot_uid = struct.unpack_from('>Q', generated[-3][1], 8)[0]
                         self.assertNotEqual(bot_uid, 256)
                         self.assertEqual(struct.unpack('>QBBBII',generated[-2][1]),(bot_uid,0,1,0,1000,1000))
