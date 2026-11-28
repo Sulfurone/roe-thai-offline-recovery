@@ -110,6 +110,12 @@ def write_entry(path, arguments):
     path.write_bytes(script.replace('\n', '\r\n').encode('ascii'))
 
 
+def write_server_ui_entry(path):
+    script = ('@echo off\nsetlocal\n'
+              'start "" "%~dp0runtime\\python\\pythonw.exe" -I -B "%~dp0server_ui.py"\n')
+    path.write_bytes(script.replace('\n', '\r\n').encode('ascii'))
+
+
 def build(root, repository, python, client, assets):
     recovery = root / 'recovery'
     revision, arguments = copy_source(repository, recovery)
@@ -117,11 +123,19 @@ def build(root, repository, python, client, assets):
     copy_python(python, root / 'runtime/python', assets)
     shutil.copy2(RECOVERY / 'tools/portable_launcher.py', root / 'portable_launcher.py')
     shutil.copy2(RECOVERY / 'tools/portable_readme.txt', root / '使用说明.txt')
+    # The GUI front end lives beside the build tooling rather than in the tracked
+    # module set, so it is copied in explicitly; build_portable_exe.py rejects a
+    # package without it.
+    server_ui = RECOVERY / 'tools/server_ui.py'
+    if not server_ui.is_file():
+        raise ValueError(f'Missing GUI entry point: {server_ui}')
+    shutil.copy2(server_ui, root / 'server_ui.py')
     disclaimer = subprocess.check_output(
         ['git', '-C', str(repository), 'show', f'{revision}:DISCLAIMER.txt'])
     (root / 'DISCLAIMER.txt').write_bytes(disclaimer)
     write_entry(root / 'Start-ROE.cmd', '')
     write_entry(root / 'Verify-ROE.cmd', ' --check')
+    write_server_ui_entry(root / 'Server-UI.cmd')
     manifest = dict(source_commit=revision, service_args=arguments,
                     client_sha256=digest(client / 'Europa_Client.exe'),
                     client_archives=sorted(path.name for path in (client / 'SFC').glob('*.sfc')),

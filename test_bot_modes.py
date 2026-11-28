@@ -20,7 +20,7 @@ class BotModeTests(unittest.TestCase):
         actor=bots.actors[uid]
         x,y,z=actor['position']
         zone=SimpleNamespace(x=x+9000,y=y,radius=4500)
-        bots.zones=SimpleNamespace(migration_target=lambda now:zone)
+        bots.zones=SimpleNamespace(migration_target=lambda *_:zone)
         ai.tick(100)
         game.accept_self_position(game.player_position,100.2)
         replies=ai.tick(100.2)
@@ -30,6 +30,19 @@ class BotModeTests(unittest.TestCase):
         movement=next(body for message,body in replies if message==0x25)
         self.assertEqual(struct.unpack_from('>H',movement,8)[0],ai.RUN_SPEED)
         self.assertNotIn(0x11d4,[message for message,_ in replies])
+
+    def test_active_bot_prioritizes_the_circle_over_an_empty_gun_and_stale_player_position(self):
+        game,bots,ai,uid=setup()
+        actor=bots.actors[uid]
+        x,y,_=actor['position']
+        bots.zones=SimpleNamespace(migration_target=lambda *_:SimpleNamespace(x=x+2000,y=y,radius=1000))
+        ai.brain_for(uid,100).magazine=0
+        ai.tick(100)
+        game.seated=True
+        replies=ai.tick(100.25)
+        self.assertTrue(actor['zone_running'])
+        self.assertGreater(actor['position'][0],x)
+        self.assertIn(0x25,[mid for mid,_ in replies])
 
     def test_streamed_bot_runs_to_a_visible_target_and_sweeps_last_observation(self):
         game,bots,ai,uid=setup()

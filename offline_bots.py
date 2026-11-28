@@ -27,13 +27,14 @@ def peer_motion(uid, point, sequence):
     return 0x27, struct.pack('>Q3iBBBffIB', uid, *point, 0, 3, 0, 0., 0., sequence, 0)
 
 
-def peer_locomotion(uid, start, end, sequence, speed, heading, first_tick, last_tick, *, running=False, action=0):
+def peer_locomotion(uid, start, end, sequence, speed, heading, first_tick, last_tick, *, running=False, action=0,
+                    end_action=0, airborne=False):
     # Positions use the same ticks as 0x1F57. The zero-speed single-node
     # path commits stance actions immediately through the native controller.
-    intent = (0x21 if running else 1) if speed else 0
+    intent = (0x21 if running else 1) if speed and not airborne else 0
     displacement = (b-a for a,b in zip(start,end))
     body = struct.pack('>QH3iBBIB', uid, round(speed), *start, action, 0, first_tick, 1)
-    body += struct.pack('>3hBBI', *displacement, 0, 0, last_tick)
+    body += struct.pack('>3hBBI', *displacement, end_action, 0, last_tick)
     azimuth = round((heading / math.pi + 1) * 65535 / 2)
     body += struct.pack('>bHHI', intent, azimuth, 32768, sequence)
     return 0x25, body
@@ -71,9 +72,6 @@ class BotRoster:
         self.external_motion=False
         self.motion_tick=None
         self.death_parcel = None
-        # Optional callable(uid) -> [(message, body)] supplied by an opt-in
-        # death-loot provider; None keeps the passive roster unchanged.
-        self.death_loot=None
         self.death_notice = None
         self.zones = None
         self.encounter_at = None
@@ -120,7 +118,7 @@ class BotRoster:
                  and math.dist(actor['position'][:2],position[:2])>self.LEAVE_RANGE]
         if not reserve:return
         target=self.zones.migration_target(now) if self.zones is not None else None
-        if target is not None:
+        if target is not None and not self.external_motion:
             outside=next((actor for actor in reserve if math.hypot(actor['position'][0]-target.x,
                           actor['position'][1]-target.y)>target.radius),None)
             if outside is not None:
@@ -178,6 +176,9 @@ class BotRoster:
             self.actors[uid]=dict(origin=spot,position=spot,sequence=1,created=now,retry=3)
 
         self.move_unseen(population,position,rng,now)
+        return self.update_interest(position, now)
+
+    def update_interest(self, position, now):
         distances={uid:math.dist(actor['position'][:2],position[:2]) for uid,actor in self.actors.items()}
         removed=sorted(uid for uid in self.active if distances[uid]>self.LEAVE_RANGE
                        or now>=self.actors[uid].get('retire_at',math.inf))
@@ -203,12 +204,9 @@ class BotRoster:
         hp=self.vitals[uid]
         return [hp.packet(uid)]+([death_packet(uid)] if not hp.current else [])
 
-    def loot_packets(self,uid):
-        return [] if self.death_loot is None else list(self.death_loot(uid))
-
     def damage(self,uid,amount,*,killer=None,weapon=None,headshot=False):
         hp=self.vitals.get(uid)
-        if hp is None or not hp.current:return []
+        if hp is None or not hp.current or self.actors.get(uid, {}).get('airborne'):return []
         if not hp.damage(amount):return []
         notices=self.death_notice(uid,killer,weapon,headshot) if not hp.current and self.death_notice else []
         if self.streamed and uid not in self.active:
@@ -218,7 +216,7 @@ class BotRoster:
         if not hp.current:
             if self.streamed:self.actors[uid]['retire_at']=time.monotonic()+self.CORPSE_SECONDS
             if self.death_parcel is not None:replies.extend(self.death_parcel(uid))
-        return replies+(self.loot_packets(uid) if not hp.current else [])+notices
+        return replies+notices
 
     def spawn(self, population, position, rng):
         if self.streamed:
@@ -255,12 +253,14 @@ class BotRoster:
             if retry:
                 actor['retry']=attempt+1
                 retried=True
+                if actor.get('airborne'):
+                    actor['descent_needs_pose']=True
                 replies.extend(((0x565,struct.pack('>B3iBQ',1,*actor['position'],0,uid)),
                                 (0xbe7,self.profile_for(uid))))
                 replies.extend(self.life_packets(uid))
             if not self.vitals[uid].current:
                 continue
-            if self.external_motion:
+            if self.external_motion or actor.get('airborne'):
                 continue
             x, y, _ = actor['origin']
             # A small terrain-screened patrol, not original navigation/AI.
@@ -287,6 +287,8 @@ class BotRoster:
         for index in range(count):
             uid = struct.unpack_from('>Q', body, 8 + index * 8)[0]
             if self.visible(uid):
+                if self.actors[uid].get('airborne'):
+                    self.actors[uid]['descent_needs_pose']=True
                 replies.extend(((0xbe7, self.profile_for(uid)),))
                 replies.extend(self.life_packets(uid))
         return replies

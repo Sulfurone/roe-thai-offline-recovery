@@ -5,7 +5,8 @@ import unittest
 import threading
 from types import SimpleNamespace
 
-from offline_client_map import ClientHeightfield, ThaiClientMap, HEIGHT_SCALE
+from offline_client_map import ClientHeightfield, ThaiClientMap, HEIGHT_SCALE, LANDMARK_YARDS
+from offline_population import WorldPopulation
 from control_actions import ControlSession
 from test_control_panel import ready_game,jeep_template
 
@@ -17,9 +18,8 @@ def tile(values):
 
 class ClientMapTests(unittest.TestCase):
     def test_late_descent_prepares_vehicles_for_first_ground_tick(self):
-        from offline_population import WorldPopulation
-
-        data=ThaiClientMap(SimpleNamespace(width=409600,height_at=lambda x,y:7000),b'',[],[])
+        data=ThaiClientMap(SimpleNamespace(width=409600,height_at=lambda x,y:7000),b'',
+                           [(103500,203000,900,7000)],[])
         data._roadside_candidates=lambda key: [(102500,200000,7100),(103500,200000,7100),(104500,200000,7100)]
         data.enable_background_roads()
         game=ready_game()
@@ -39,13 +39,14 @@ class ClientMapTests(unittest.TestCase):
             self.assertFalse(population.visited)
             self.assertFalse(control.vehicles)
             game.player_position=(100000,200000,7020)
-            self.assertEqual([m for m,_ in population.tick()],[0x654b,0x6554,0x656e]*3)
+            self.assertEqual([m for m,_ in population.tick()],[0x654b,0x6554,0x656e])
         finally:
             data.close()
 
     def test_background_road_scan_does_not_block_or_lose_late_vehicle_generation(self):
         entered=threading.Event();release=threading.Event()
-        data=ThaiClientMap(SimpleNamespace(width=409600,height_at=lambda x,y:7000),b'',[],[])
+        data=ThaiClientMap(SimpleNamespace(width=409600,height_at=lambda x,y:7000),b'',
+                           [(103500,203000,900,7000)],[])
         def compute(key):
             entered.set()
             if not release.wait(3):raise ValueError('Unreleased synthetic road worker')
@@ -54,7 +55,6 @@ class ClientMapTests(unittest.TestCase):
         data.enable_background_roads()
         game=ready_game();game.player_position=(100000,200000,7020)
         control=ControlSession(game,jeep_template())
-        from offline_population import WorldPopulation
         population=WorldPopulation(control,data,loot=False)
         try:
             self.assertEqual(population.tick(),[])
@@ -65,10 +65,10 @@ class ClientMapTests(unittest.TestCase):
             release.set()
             next(iter(data.road_jobs.values())).result(timeout=2)
             replies=population.tick()
-            self.assertEqual([m for m,_ in replies],[0x654b,0x6554,0x656e]*3)
-            self.assertEqual(len(control.vehicles),3)
+            self.assertEqual([m for m,_ in replies],[0x654b,0x6554,0x656e])
+            self.assertEqual(len(control.vehicles),1)
             self.assertEqual(population.tick(),[])
-            self.assertEqual(len(control.vehicles),3)
+            self.assertEqual(len(control.vehicles),1)
         finally:
             release.set();data.close()
 
@@ -115,6 +115,75 @@ class ClientMapTests(unittest.TestCase):
         self.assertEqual(packets[0][0],0x654b)
         self.assertIn('路边',description)
         self.assertFalse(data.is_road(*next(iter(control.vehicles.values())).vehicle_position[:2]))
+
+    def test_auto_parking_requires_nearby_housing_and_distance_from_other_cars(self):
+        data=ThaiClientMap(SimpleNamespace(width=409600),b'',[(109000,200000,1000,7000)],[])
+        remote,near=(100500,210000,7100),(106500,200000,7100)
+        data.roadside=lambda position: (remote,near)
+        origin=(100000,200000,7010)
+        self.assertEqual(data.automatic_vehicle_spot(origin,random.Random(1),[],[],15000),near)
+        self.assertIsNone(data.automatic_vehicle_spot(origin,random.Random(1),[],[(111000,200000)],15000))
+
+    def test_landmarks_add_ground_loot_without_a_house_or_repeat_spawns(self):
+        data=ThaiClientMap(SimpleNamespace(width=409600,height_at=lambda x,y:6493),b'',[],[])
+        data.is_road=lambda x,y:False
+        for name,((x,y,radius),*_) in LANDMARK_YARDS.items():
+            with self.subTest(landmark=name):
+                game=ready_game()
+                game.player_position=(x*100,y*100,6493)
+                control=ControlSession(game,jeep_template())
+                population=WorldPopulation(control,data,vehicles=False,extra_items=True)
+                population.tick()
+                stacks=[game.ground_loot.stacks[entity] for entity in population.auto_item_ids]
+                self.assertEqual(len(stacks),12)
+                self.assertTrue(all(stack.position[2]==6503 for stack in stacks))
+                population.tick()
+                self.assertEqual(len(population.auto_item_ids),12)
+        game.player_position=(100000,200000,6493)
+        self.assertEqual(population.landmark_loot(game.player_position),[])
+
+    def test_landmark_floor_loot_uses_model_height_and_finishes_on_later_ticks(self):
+        terrain = ThaiClientMap(SimpleNamespace(width=409600,height_at=lambda x,y:7000),b'',[],[])
+        anchors = tuple((100000+600*index,200000,7310) for index in range(5))
+        far_anchor = (120000,200000,7310)
+        terrain.landmark_floor_spots = (*anchors, far_anchor)
+        game = ready_game()
+        game.player_position = (100000,200000,7300)
+        population = WorldPopulation(ControlSession(game),terrain,vehicles=False,extra_items=True)
+
+        self.assertEqual([message for message,_ in population.tick()],[0x821]*12)
+        self.assertEqual([message for message,_ in population.tick()],[0x821]*3)
+        self.assertEqual(population.tick(),[])
+        self.assertEqual(population.landmark_floor_spawned,set(anchors))
+        stacks = [game.ground_loot.stacks[entity] for entity in population.auto_item_ids]
+        self.assertEqual(len(stacks),15)
+        self.assertTrue(all(stack.position[2]==7310 for stack in stacks))
+        self.assertTrue(all(any(stack.position==anchor for stack in stacks) for anchor in anchors))
+
+        ammo = next(stack for stack in stacks if stack.item.kind==3 and stack.position[0]==100050)
+        body = struct.pack('>IIQBHB3iB',ammo.entity,0,0,0,0,1,*ammo.position,0)
+        self.assertEqual([message for message,_ in game.handle(0x3b63,body)],[0x3e82,0x82b,0x3b64])
+        self.assertEqual(population.tick(),[])
+
+    def test_landmark_floor_pile_retries_capacity_and_rearms_after_unload(self):
+        terrain = ThaiClientMap(SimpleNamespace(width=409600,height_at=lambda x,y:7000),b'',[],[])
+        spot = (100000,200000,7310)
+        terrain.landmark_floor_spots = (spot,)
+        game = ready_game()
+        game.player_position = (100000,200000,7300)
+        population = WorldPopulation(ControlSession(game),terrain,vehicles=False,extra_items=True)
+        population.AUTO_GROUND_CAP = len(game.ground_loot.stacks)+2
+        self.assertEqual(population.landmark_floor_loot(game.player_position),[])
+        self.assertFalse(population.landmark_floor_spawned)
+        population.AUTO_GROUND_CAP += 1
+        self.assertEqual(len(population.landmark_floor_loot(game.player_position)),3)
+        first_entities = population.auto_item_ids.copy()
+
+        population.unload_far((160000,200000,7300))
+        self.assertFalse(first_entities & game.ground_loot.stacks.keys())
+        self.assertFalse(population.landmark_floor_spawned)
+        self.assertEqual(len(population.landmark_floor_loot(game.player_position)),3)
+        self.assertFalse(first_entities & population.auto_item_ids)
 
 
 if __name__ == '__main__':

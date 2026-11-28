@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 
 from offline_client_map import read_scene
-from offline_collision import Instance
+from offline_collision import Instance,bounds_entry,plane_entry
 
 
 @dataclass(frozen=True)
@@ -18,6 +18,7 @@ class Door:
     instance:Instance
     rotations:tuple
     initial:int
+    parts:tuple=()
 
 
 def read_doors(path):
@@ -40,7 +41,14 @@ def read_doors(path):
         seen.add(entity)
         instance=Instance(model,tuple(float(row.get('mPos'+a)) for a in 'XYZ'),
                           tuple(float(row.get('mRotate'+a)) for a in 'XYZ'),float(row.get('mScale')))
-        result.append(Door(entity,instance,rotations,initial))
+        destruct=row.find('mDestructStatus')
+        parts=()
+        if destruct is not None and destruct.get('mType')=='EStatus_IRREVERSIBLE':
+            rows=destruct.findall('mPartStatus/mPartStatus')
+            values=tuple((int(p.get('mDamageThreshold')),int(p.get('mPartStatus'))) for p in rows)
+            if len(values)==4 and all(0<threshold<=health<=1000000 for threshold,health in values):
+                parts=values
+        result.append(Door(entity,instance,rotations,initial,parts))
         if len(result)>4096:raise ValueError('Door catalogue exceeds bound')
     return result
 
@@ -49,7 +57,8 @@ class DynamicDoors:
     CELL=1000
 
     def __init__(self,doors,assets):
-        self.assets=assets;self.states=None;self.items=[];self.grid={};self.fallback=0
+        self.assets=assets;self.states=None;self.destroyed=set();self.items=[];self.grid={};self.fallback=0
+        self.health={}
         for door in doors:
             model=assets.get(door.instance.path)
             if model is None:self.fallback+=1;continue
@@ -61,17 +70,42 @@ class DynamicDoors:
                 for gy in range(math.floor((y-radius)/self.CELL),math.floor((y+radius)/self.CELL)+1):
                     self.grid.setdefault((gx,gy),set()).add(index)
 
-    def blocks(self,start,end,padding=0,mode='solid'):
+    def candidates(self,start,end,padding=0):
         candidates=set()
         for gx in range(math.floor((min(start[0],end[0])-padding)/self.CELL),math.floor((max(start[0],end[0])+padding)/self.CELL)+1):
             for gy in range(math.floor((min(start[1],end[1])-padding)/self.CELL),math.floor((max(start[1],end[1])+padding)/self.CELL)+1):
                 candidates.update(self.grid.get((gx,gy),()))
         for index in candidates:
             door,model=self.items[index]
+            if door.entity in self.destroyed:continue
             state=self.states.get(door.entity,door.initial) if self.states is not None else door.initial
             if state not in (0,1,2):state=door.initial
-            angles=(*door.instance.angles[:2],door.instance.angles[2]+door.rotations[state])
-            instance=Instance(door.instance.path,door.instance.position,angles,door.instance.scale)
+            instance=door.instance
+            if door.rotations[state]:
+                angles=(*instance.angles[:2],instance.angles[2]+door.rotations[state])
+                instance=Instance(instance.path,instance.position,angles,instance.scale)
+            yield door,model,instance
+
+    def blocks(self,start,end,padding=0,mode='solid'):
+        for door,model,instance in self.candidates(start,end,padding):
             a,b=instance.local_ray(start,end)
-            if model.blocks(a,b,padding/instance.scale,mode):return True
+            health=self.health.get(door.entity,())
+            removed=tuple(index for index,value in enumerate(health) if not value)
+            if model.blocks(a,b,padding/instance.scale,mode,removed):return True
         return False
+
+    def first_impact(self,start,end):
+        closest=None
+        for door,model,instance in self.candidates(start,end):
+            if not door.parts:continue
+            a,b=instance.local_ray(start,end)
+            if bounds_entry(a,b,model.root.lower,model.root.upper) is None:continue
+            health=self.health.get(door.entity)
+            for shape in model.shapes:
+                part=0 if len(door.parts)==1 else shape.part
+                if (part is None or health is not None and not health[part] or not shape.planes
+                        or 'physxThrough' in shape.flags):continue
+                fraction=plane_entry(a,b,shape.planes)
+                if fraction is not None and (closest is None or fraction<closest[0]):
+                    closest=(fraction,door.entity,part)
+        return closest

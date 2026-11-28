@@ -117,7 +117,8 @@ class ControlHub:
         with self.lock:
             if not self.state['connected'] or not self.state['ready']:
                 raise RuntimeError('等待游戏进入地图后再操作')
-            if command['action'] not in ('weather','bots') and self.state['seated']:
+            action = command['action']
+            if action not in ('weather','bots') and self.state['seated']:
                 raise RuntimeError('请先离开载具，再刷新物品')
             capability = {'weapon': 'weapons_enabled','item':'weapons_enabled', 'vehicle': 'vehicles_enabled','bots':'bots_enabled'}.get(command['action'])
             if capability and not self.state[capability]:

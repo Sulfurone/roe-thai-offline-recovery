@@ -15,7 +15,7 @@ from offline_motion import actor_motion,actor_actions
 from offline_doors import DoorState
 from offline_inventory import Item,OfflineInventory
 from offline_ground_loot import OfflineGroundLoot,MAX_GROUND_STACKS
-from offline_weapons import WEAPONS,AMMUNITION,is_weapon,reload_duration,magazine_capacity
+from offline_weapons import WEAPONS,AMMUNITION,RELOAD_TIMINGS,is_weapon,reload_duration,magazine_capacity
 from offline_vehicles import LAND_VEHICLES
 from offline_vitals import Vitals
 from offline_throwables import Throws
@@ -72,6 +72,8 @@ class OfflineGameplay:
     jump_enable_deadline: float | None = None
     jump_allowed: bool = False
     deployment_phase: str = 'ground'
+    aircraft_boarded_at: float | None = field(default=None,init=False)
+    aircraft_exit_at: float | None = field(default=None,init=False)
     aircraft_route_end: tuple | None = None
     aircraft_continue_route: bool = False
     opening_glider_body: bytes | None = None
@@ -323,6 +325,8 @@ class OfflineGameplay:
         prefix=self.initialize_vehicle_once()
         replies=prefix+[self.owner_sync(self.actor_uid),(0x6542,reply)]
         if self.vehicle_config==4:
+            if self.aircraft_boarded_at is None:
+                self.aircraft_boarded_at=now
             # Original 0x1288F00 enables SimpleAeroUnit's jump control.
             self.jump_allowed=not self.opening_airdrop
             if self.jump_allowed:
@@ -410,6 +414,8 @@ class OfflineGameplay:
         self.exit_deadline=None
         self.jump_enable_deadline=None
         self.jump_allowed=False
+        if self.vehicle_config == 4:
+            self.aircraft_exit_at = now
         if self.opening_airdrop:
             self.deployment_phase='descending'
         elif not self.aircraft_continue_route:
@@ -438,6 +444,10 @@ class OfflineGameplay:
         self.set_weapon_magazine(key,pending['magazine']+amount)
         reserve=self.inventory.consume(amount,spec.ammunition)
         self.reserve=self.inventory.reserve
+        if self.reload_original and RELOAD_TIMINGS[item.template][2]==0:
+            # The native client starts the magazine animation before sending
+            # 049C. The inventory row applies the count without WEAPON_RELOADED.
+            return [self.inventory.delta([key]),reserve]
         return [self.ammo_sync(pending['slot']),reserve]
 
     def tick(self,now=None):
@@ -614,6 +624,8 @@ class OfflineGameplay:
                 reference_position=reference)
         if message == 0x6f57 and self.door_interactions:
             return self.doors.handle(body)
+        if message == 0x6f59 and self.door_interactions and self.actor_ready and self.vitals.current:
+            return self.doors.damage(body,self.actor_uid)
         glider=self.opening_glider
         if glider is not None and glider.seated:
             if message in (0x6543,0x6549):
@@ -684,11 +696,12 @@ class OfflineGameplay:
                             and math.dist(anchor,self.player_position)>500)
                 position=((*self.self_position[:2],self.self_position[2]+30) if fresh_self else
                           anchor if use_anchor else self.player_position)
+                dropped_entity=self.ground_loot.next_entity
                 replies=self.ground_loot.drop(body,self.inventory,self.actor_uid,position,
                                              self.actor_ready and not self.seated
                                              and not (glider is not None and glider.seated),magazine)
                 if any(msg==0x821 for msg,_ in replies):
-                    stack=list(self.ground_loot.stacks.values())[-1]
+                    stack=self.ground_loot.stacks[dropped_entity]
                     self.last_drop_event=dict(entity=stack.entity,template=stack.item.template,
                         position=list(stack.position),source='client_self_read' if fresh_self else
                         'recent_pickup_camera_floor' if use_anchor else 'actor_keyframe')
@@ -844,10 +857,11 @@ class OfflineGameplay:
                         for key,item in list(self.inventory.items.items()):
                             if key[0]!=2 or not is_weapon(item):
                                 continue
-                            if len(self.ground_loot.stacks)>=MAX_GROUND_STACKS or self.ground_loot.next_entity>=2**32:
-                                break
                             rounds=self.inventory.weapon_magazines.get(item.uid,0)
-                            loot_replies.append(self.ground_loot.add(item,position,rounds).spawn())
+                            entries=self.ground_loot.release_plan(item,position,rounds,self.inventory.next_uid)
+                            if entries is None:
+                                break
+                            loot_replies.extend(self.ground_loot.release(entries,self.inventory))
                             del self.inventory.items[key]
                             self.inventory.weapon_magazines.pop(item.uid,None)
                             moved.append(key)

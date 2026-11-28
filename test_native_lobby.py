@@ -13,6 +13,8 @@ from unittest.mock import patch
 
 import local_server
 from offline_lobby import CLOTHES, POSITIONS, LobbyInventory, NativeLobby, lobby_item_wire, world_with_wardrobe
+from offline_gameplay import JEEP_UID
+from test_offline_motion import plane_body
 from tpdu import decrypt, encrypt, frame, read_frame
 
 
@@ -42,6 +44,16 @@ class NativeLobbyTests(unittest.TestCase):
         lobby.handle(0x7021, b'\0')
         self.assertIsNone(lobby.request_start(0x7037, struct.pack('>I', 1)))
         self.assertEqual(lobby.request_start(0x6e29, struct.pack('>I', 1)), 1)
+
+    def test_return_to_lobby_clears_native_search_and_ready_once(self):
+        lobby = NativeLobby(team_template())
+        lobby.handle(0x702f, b'\0')
+        lobby.request_start(0x7037, struct.pack('>I', 1))
+        lobby.return_to_lobby()
+        replies = lobby.handle(0x702f, b'\0')
+        self.assertEqual(replies[:3], [(0x7030, lobby.team_body()), (0x6e2c, bytes(4)), (0x7038, bytes(8))])
+        self.assertEqual(lobby.handle(0x702f, b'\0'), [(0x7030, lobby.team_body())])
+        self.assertEqual(lobby.request_start(0x7037, struct.pack('>I', 1)), 1)
 
     def test_world_body_carries_only_equipped_clothes_and_keeps_clock_tail(self):
         lobby = NativeLobby(team_template())
@@ -187,7 +199,10 @@ class NativeLobbyTests(unittest.TestCase):
     def test_automatic_entry_carries_the_same_saved_clothes(self):
         self.check_encrypted_wardrobe(native_lobby=False)
 
-    def check_encrypted_wardrobe(self, *, native_lobby):
+    def test_single_map_notice_boards_before_active_quit_and_matchmaking_again(self):
+        self.check_encrypted_wardrobe(native_lobby=True, flight_rematch=True)
+
+    def check_encrypted_wardrobe(self, *, native_lobby, flight_rematch=False):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             team = root / 'team.bin'
@@ -196,6 +211,8 @@ class NativeLobbyTests(unittest.TestCase):
             push.write_bytes(b'explicit start only')
             world = root / 'world.bin'
             world.write_bytes(world_template())
+            lobby_notice, map_notice = struct.pack('>I', 0x19f1b4), struct.pack('>I', 0x19f1c4)
+            team_start_id = 0x0dcf if flight_rematch else 0x1235
             profile = root / 'profile.json'
             if not native_lobby:
                 saved = NativeLobby(team_template(), profile)
@@ -208,10 +225,16 @@ class NativeLobbyTests(unittest.TestCase):
                     '--team-body-file', str(team), '--lobby-profile-file', str(profile),
                     '--world-body-file', str(world), '--world-wardrobe', '--gameplay-prototype',
                     '--gameplay-inventory', '--gameplay-empty-start', '--push-after-player-ready', f'0x5fb:{push}',
-                    '--push-after-team', f'0x1234:{push}', '--push-after-team', f'0x1235:{push}', '--push-delay', '.1',
+                    '--push-after-team', f'0x1234:{push}', '--push-after-team', f'{team_start_id:#x}:{push}', '--push-delay', '.1',
                     '--push-after-load-success', f'0x1236:{push}']
             if native_lobby:
                 argv.append('--native-lobby')
+            if flight_rematch:
+                plane = root / 'plane.bin'
+                spawn = struct.pack('>Q', JEEP_UID) + plane_body()[8:]
+                plane.write_bytes(spawn)
+                argv.extend(['--gameplay-vehicle-config', '4', '--gameplay-auto-seat',
+                             '--push-after-map-load', f'0x654b:{plane}'])
             errors = queue.Queue()
             def serve():
                 try:
@@ -258,18 +281,26 @@ class NativeLobbyTests(unittest.TestCase):
                             for _ in range(4):
                                 self.assertEqual(receive()[0], 0x3e82)
                             # Lobby scene readiness is not a gameplay load event.
-                            send(0x0dcd, bytes(4))
+                            send(0x0dcd, lobby_notice if flight_rematch else bytes(4))
                             # A subsequent request is answered before the scene push.
-                            send(0x702b, struct.pack('>I', 2))
-                            self.assertEqual(receive(), (0x702c, struct.pack('>II', 0, 2)))
+                            mode = 1 if flight_rematch else 2
+                            send(0x702b, struct.pack('>I', mode))
+                            self.assertEqual(receive(), (0x702c, struct.pack('>II', 0, mode)))
                             send(0x3e80, transfer())
                             self.assertEqual(receive()[0], 0x3e82)
                             self.assertEqual(receive()[0], 0x3e81)
                             self.assertTrue(profile.exists())
-                            send(0x6e29, struct.pack('>I', 3))
+                            send(0x7037 if flight_rematch else 0x6e29, struct.pack('>I', 1 if flight_rematch else 3))
                         self.assertEqual(receive(), (0x1234, push.read_bytes()))
-                        self.assertEqual(receive(), (0x1235, push.read_bytes()))
-                        send(0x0dcd, bytes(4))
+                        self.assertEqual(receive(), (team_start_id, push.read_bytes()))
+                        if flight_rematch:
+                            # A lobby DCD can arrive even after the match scene push.
+                            send(0x0dcd, lobby_notice)
+                            send(0x702f, b'\0')
+                            self.assertEqual(receive()[0], 0x7030)
+                        send(0x0dcd, map_notice if flight_rematch else bytes(4))
+                        if flight_rematch:
+                            self.assertEqual(receive(), (0x654b, spawn))
                         self.assertEqual(receive(), (0x1236, push.read_bytes()))
                         send(0x002a, struct.pack('>I3i', 1, 325800, 271700, 6501))
                         clothes = NativeLobby(team_template(), profile).inventory.worn_clothes()
@@ -277,6 +308,29 @@ class NativeLobbyTests(unittest.TestCase):
                             bytes(key) + lobby_item_wire(item) for key, item in clothes) + bytes(8) + b'\1'
                         self.assertEqual(receive(), (0x05fb, expected))
                         self.assertIn(CLOTHES[15][1], [item.template for _, item in clothes])
+                        if flight_rematch:
+                            self.assertEqual([receive()[0] for _ in range(3)], [0x656d, 0x6542, 0x6565])
+                            send(0x0dcd, map_notice)
+                            send(0x702f, b'\0')
+                            self.assertEqual(receive()[0], 0x7030)
+                            send(0x02dd, struct.pack('>QII', 2, 0, 0))
+                            send(0x702f, b'\0')
+                            self.assertEqual(receive()[0], 0x7030)
+                            self.assertEqual(receive(), (0x6e2c, bytes(4)))
+                            self.assertEqual(receive(), (0x7038, bytes(8)))
+                            self.assertEqual([receive()[0] for _ in range(5)], [0x5fb] + [0x3e82]*4)
+                            send(0x0dcd, lobby_notice)
+                            send(0x6e2b, b'\0')
+                            self.assertEqual(receive(), (0x6e2c, bytes(4)))
+                            send(0x6e29, struct.pack('>I', 2))
+                            self.assertEqual(receive(), (0x1234, push.read_bytes()))
+                            self.assertEqual(receive(), (0x0dcf, push.read_bytes()))
+                            send(0x0dcd, map_notice)
+                            self.assertEqual(receive(), (0x654b, spawn))
+                            self.assertEqual(receive(), (0x1236, push.read_bytes()))
+                            send(0x002a, struct.pack('>I3i', 1, 325800, 271700, 75000))
+                            self.assertEqual(receive(), (0x05fb, expected))
+                            self.assertEqual([receive()[0] for _ in range(3)], [0x656d, 0x6542, 0x6565])
                         if not native_lobby:
                             self.assertEqual(profile.read_bytes(), initial_profile)
                         client.sendall(frame(13))

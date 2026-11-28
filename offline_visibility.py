@@ -11,6 +11,7 @@ class StaticVisibility:
         self.instances=instances or {}
         self.assets=assets
         self.doors=None
+        self.glass=None
         self.bounds=tuple(dict.fromkeys(tuple(row) for row in bounds))
         self.grid={}
         if len(self.bounds)>100000:raise ValueError('Too many static bounds')
@@ -43,18 +44,22 @@ class StaticVisibility:
                 if instance not in entries:entries.append(instance)
         if not bounds:raise ValueError('Static scene has no occlusion bounds')
         assets=CollisionAssets(archives) if archives is not None else None
-        doors=[]
+        doors=[];panes={}
         entity_path=Path(path).with_name('ENTITYSTATUSINPXSCENE.XML')
         if assets is not None:
             if entity_path.is_file():
                 from offline_dynamic_doors import read_doors
+                from offline_glass import read_glass_instances
                 doors=read_doors(entity_path)
+                panes=read_glass_instances(entity_path)
             assets.prepare([i.path for rows in instances.values() for i in rows if i is not None]
-                           +[door.instance.path for door in doors])
+                           +[door.instance.path for door in doors]
+                           +[pane.instance.path for pane in panes.values()])
         result=cls(terrain,bounds,instances,assets)
-        if doors:
+        if doors or panes:
             from offline_dynamic_doors import DynamicDoors
-            result.doors=DynamicDoors(doors,assets)
+            if doors:result.doors=DynamicDoors(doors,assets)
+            if panes:result.glass=DynamicDoors(panes.values(),assets)
         return result
 
     def candidates(self,start,end,padding=0):
@@ -68,10 +73,11 @@ class StaticVisibility:
 
     @staticmethod
     def distance_to_segment(point,start,end):
-        delta=tuple(b-a for a,b in zip(start,end))
-        length=sum(v*v for v in delta)
-        t=max(0,min(1,sum((p-a)*d for p,a,d in zip(point,start,delta))/length)) if length else 0
-        return math.dist(point,tuple(a+t*d for a,d in zip(start,delta)))
+        x,y,z=(b-a for a,b in zip(start,end))
+        u,v,w=(p-a for p,a in zip(point,start))
+        length=x*x+y*y+z*z
+        t=max(0,min(1,(u*x+v*y+w*z)/length)) if length else 0
+        return math.hypot(u-t*x,v-t*y,w-t*z)
 
     def clear(self,start,end,padding=0):
         return self._clear(start,end,padding,'solid')

@@ -8,6 +8,7 @@ import random
 import time
 
 from offline_ground_loot import MAX_GROUND_STACKS
+from offline_bot_descent import BotInsertion
 from offline_inventory import Item
 from offline_weapons import WEAPONS
 from offline_motion import actor_motion
@@ -29,6 +30,11 @@ class WorldPopulation:
     UNLOAD_DISTANCE=45000
     AUTO_GROUND_CAP=384
     EXTRA_PER_GROUP=4
+    LANDMARK_CELL=9000
+    LANDMARK_PILES=4
+    LANDMARK_FLOOR_REACH=7500
+    ROAD_CAR_LIMIT=4
+    ROAD_CAR_SPACING=15000
 
     def __init__(self, control, terrain, seed=1, loot=True, vehicles=True, bots=None, clusters=16,
                  vehicle_clusters=3,extra_items=False,bot_start_delay=0):
@@ -45,8 +51,13 @@ class WorldPopulation:
         self.auto_item_ids=set()
         self.auto_vehicle_ids=set()
         self.vehicle_cells={}
+        self.vehicle_retry=None
+        self.landmark_cells={}
+        self.landmark_floor_spawned=set()
         self.upstairs_houses=set()
         self.bots = bots
+        self.insertion = (BotInsertion(self) if bots is not None and bots.streamed
+                          and getattr(control.gameplay, 'aircraft_continue_route', False) else None)
         self.peer_visibility=None
         self.peer_retry_at=0
         self.peer_attempts=0
@@ -125,6 +136,8 @@ class WorldPopulation:
             if now < self.bot_spawn_at:
                 return []
         if now<self.peer_retry_at:return []
+        if self.insertion is not None:
+            return []
         self.peer_retry_at=now+(.2 if self.bots.streamed else 3)
         if rng is None:
             rng=random.Random((self.seed^int(position[0])*73856093^int(position[1])*19349663
@@ -165,12 +178,7 @@ class WorldPopulation:
             for spot in choices:
                 if generated>=4 or len(world.stacks)>self.AUTO_GROUND_CAP-(3 if self.extra_items else 2):break
                 if any(math.dist(spot,s.position)<150 for s in world.stacks.values()):continue
-                template=rng.choice(sorted(WEAPONS));spec=WEAPONS[template]
-                gun=world.add(Item(spec.kind,template,game.inventory.next_uid,1),spot,spec.capacity)
-                game.inventory.next_uid+=1
-                ammo=world.add(Item(3,spec.ammunition,game.inventory.next_uid,rng.randint(60,120)),
-                               (spot[0]+50,spot[1],spot[2]))
-                game.inventory.next_uid+=1
+                gun,ammo=self.weapon_pair(game,rng,spot)
                 stacks=[gun,ammo]
                 if self.extra_items:
                     template=rng.choice(PILE_EXTRA_TEMPLATES);spec=EXTRA_ITEMS[template]
@@ -186,26 +194,111 @@ class WorldPopulation:
             if generated:break  # Bound each follow-up tick to one building.
         return replies
 
+    def landmark_floor_loot(self, position):
+        floor_spots = getattr(self.terrain, 'landmark_floor_spots', ())
+        game = self.control.gameplay
+        world = game.ground_loot
+        if not self.loot or not floor_spots or world is None or not world.announced:
+            return []
+
+        # These points use the model's first-floor height, which can differ
+        # from the heightfield under the building.
+        nearby = sorted((spot for spot in floor_spots
+                         if spot not in self.landmark_floor_spawned
+                         and abs(spot[2]-position[2]) <= 1200
+                         and math.dist(spot[:2],position[:2]) <= self.LANDMARK_FLOOR_REACH),
+                        key=lambda spot: math.dist(spot,position))
+        pile_size = 3 if self.extra_items else 2
+        cap = min(self.AUTO_GROUND_CAP, MAX_GROUND_STACKS)
+        stacks = []
+        for spot in nearby:
+            if len(stacks) >= self.LANDMARK_PILES*pile_size or len(world.stacks)+pile_size > cap:
+                break
+            if any(math.dist(spot,stack.position) < 150 for stack in world.stacks.values()):
+                continue
+            rng = random.Random(self.seed ^ spot[0]*83492791 ^ spot[1]*73856093)
+            stacks.extend(self.landmark_pile(game,rng,spot))
+            self.landmark_floor_spawned.add(spot)
+            self.spots.append(spot[:2])
+        self.auto_item_ids.update(stack.entity for stack in stacks)
+        return [stack.spawn() for stack in stacks]
+
+    def landmark_loot(self, position):
+        yards_at = getattr(self.terrain, 'landmark_yards', None)
+        game = self.control.gameplay
+        world = game.ground_loot
+        if not self.loot or world is None or not world.announced or yards_at is None:
+            return []
+        yards = yards_at(position)
+        if not yards:
+            return []
+        cell = tuple(int(v)//self.LANDMARK_CELL for v in position[:2])
+        previous = self.landmark_cells.get(cell)
+        if previous is not None and (previous[1] or math.dist(position[:2],previous[0]) < 1800):
+            return []
+        rng = random.Random(self.seed ^ cell[0]*83492791 ^ cell[1]*73856093)
+        visibility = self.control.exit_visibility
+        stacks = []
+        pile_size = 3 if self.extra_items else 2
+        cap = min(self.AUTO_GROUND_CAP, MAX_GROUND_STACKS)
+        for _ in range(self.LANDMARK_PILES):
+            if len(world.stacks)+pile_size > cap:
+                break
+            spot = self.terrain.landmark_loot_spot(position,rng,yards,self.spots,visibility)
+            if spot is None:
+                break
+            self.spots.append(spot[:2])
+            stacks.extend(self.landmark_pile(game,rng,spot))
+        if stacks or len(world.stacks)+pile_size <= cap:
+            self.landmark_cells[cell] = (position[:2],bool(stacks))
+        self.auto_item_ids.update(stack.entity for stack in stacks)
+        return [stack.spawn() for stack in sorted(stacks,key=lambda stack: math.dist(position,stack.position))]
+
+    def landmark_pile(self, game, rng, spot):
+        gun, ammo = self.weapon_pair(game,rng,spot)
+        if not self.extra_items:
+            return gun, ammo
+        template = rng.choice(PILE_EXTRA_TEMPLATES)
+        spec = EXTRA_ITEMS[template]
+        extra = game.ground_loot.add(Item(spec.kind,template,game.inventory.next_uid,1),
+                                    (spot[0],spot[1]+45,spot[2]))
+        game.inventory.next_uid += 1
+        return gun, ammo, extra
+
+    @staticmethod
+    def weapon_pair(game, rng, spot):
+        template = rng.choice(sorted(WEAPONS))
+        spec = WEAPONS[template]
+        gun = game.ground_loot.add(Item(spec.kind,template,game.inventory.next_uid,1),spot,spec.capacity)
+        game.inventory.next_uid += 1
+        ammo = game.ground_loot.add(Item(3,spec.ammunition,game.inventory.next_uid,rng.randint(60,120)),
+                                   (spot[0]+50,spot[1],spot[2]))
+        game.inventory.next_uid += 1
+        return gun, ammo
+
     def tick(self):
         game = self.control.gameplay
+        replies = self.insertion.tick(time.monotonic()) if self.insertion is not None else []
         if (not game or not game.actor_ready
                 or game.seated and self.control.active_vehicle is None):
-            return []
+            return replies
         if (game.require_self_position_for_drop and not game.has_fresh_self_position()
                 and self.control.active_vehicle is None):
-            return []
+            return replies
         position = game.player_position
         ground = self.terrain.height_at(*position[:2])
         if ground is None or not math.isfinite(ground):
-            return []
+            return replies
         height = position[2] - ground
         if not -100 <= height <= 1500:
             if (1500 < height <= 12000 and not game.seated and self.vehicles
                     and self.control.vehicle_template is not None
                     and hasattr(self.terrain, 'prefetch_roads')):
                 self.terrain.prefetch_roads(position)
-            return []
-        replies=self.unload_far(position)
+            return replies
+        replies.extend(self.unload_far(position))
+        replies.extend(self.landmark_floor_loot(position))
+        replies.extend(self.landmark_loot(position))
         cell = position[0] // self.CELL, position[1] // self.CELL
         if self.last_cell_entry is not None and cell not in self.visited:
             previous_cell,entry = self.last_cell_entry
@@ -218,7 +311,9 @@ class WorldPopulation:
             replies.extend(self.upstairs(position))
             spawned=self.try_peers(position)
             vehicles=self.try_vehicles(position,random.Random(self.seed^cell[0]*73856093^cell[1]*19349663),cell)
-            return replies+vehicles+spawned+(self.bots.tick(self) if self.bots and not spawned else [])
+            if self.bots is not None and self.insertion is None and not spawned:
+                spawned=self.bots.tick(self)
+            return replies+vehicles+spawned
         self.visited.add(cell)
         self.last_cell_entry = (cell,position[:2])
         rng = random.Random((self.seed ^ cell[0] * 73856093 ^ cell[1] * 19349663) & (2**64 - 1))
@@ -236,13 +331,7 @@ class WorldPopulation:
                 if spot is None:
                     continue
                 loot_spots.append(spot)
-                template = rng.choice(sorted(WEAPONS))
-                spec = WEAPONS[template]
-                gun = world.add(Item(spec.kind, template, game.inventory.next_uid, 1), spot, spec.capacity)
-                game.inventory.next_uid += 1
-                ammo = world.add(Item(3, spec.ammunition, game.inventory.next_uid, rng.randint(60, 120)),
-                                 (spot[0] + 50, spot[1], spot[2]))
-                game.inventory.next_uid += 1
+                gun, ammo = self.weapon_pair(game,rng,spot)
                 self.auto_item_ids.update((gun.entity,ammo.entity))
                 new_loot.extend((gun,ammo))
             if self.extra_items:
@@ -298,10 +387,23 @@ class WorldPopulation:
     def try_vehicles(self,position,rng,cell):
         replies=[]
         if self.vehicles and self.control.vehicle_template is not None:
-            for _ in range(self.vehicle_clusters-self.vehicle_cells.get(cell,0)):
-                if self.auto_vehicles>=12 or len(self.control.vehicles)>=16:
+            roadside = getattr(self.terrain, 'automatic_vehicle_spot', None)
+            per_cell,limit = (1,self.ROAD_CAR_LIMIT) if roadside else (self.vehicle_clusters,12)
+            for _ in range(per_cell-self.vehicle_cells.get(cell,0)):
+                if self.auto_vehicles>=limit or len(self.control.vehicles)>=16:
                     break
-                spot = self.choose_spot(position, rng, vehicle=True)
+                if roadside is None:
+                    spot = self.choose_spot(position,rng,vehicle=True)
+                else:
+                    now = time.monotonic()
+                    if self.vehicle_retry is not None:
+                        origin,retry_at = self.vehicle_retry
+                        if now < retry_at and math.dist(position[:2],origin) < 1800:
+                            break
+                    cars = [car.vehicle_position[:2] for car in self.control.vehicles.values()]
+                    spot = roadside(position,rng,self.spots,cars,self.ROAD_CAR_SPACING)
+                    if spot is None and not self.terrain.road_jobs:
+                        self.vehicle_retry = (position[:2],now+2)
                 if spot is not None:
                     replies.extend(self.control.spawn_vehicle(spot,rng.choice(sorted(LAND_VEHICLES)) if self.extra_items else 101))
                     self.auto_vehicle_ids.add(self.control.next_vehicle_uid-1)
@@ -335,6 +437,11 @@ class WorldPopulation:
                 self.auto_vehicle_ids.remove(uid)
         self.auto_vehicles=len(self.auto_vehicle_ids)
         self.spots=[p for p in self.spots if math.dist(position[:2],p)<=self.UNLOAD_DISTANCE]
+        self.landmark_cells={cell:entry for cell,entry in self.landmark_cells.items()
+                             if math.dist(position[:2],entry[0])<=self.UNLOAD_DISTANCE+self.LANDMARK_CELL}
+        # Keep a pile marked until its offset ammunition and gear can unload too.
+        self.landmark_floor_spawned={spot for spot in self.landmark_floor_spawned
+                                     if math.dist(position[:2],spot[:2])<=self.UNLOAD_DISTANCE+50}
         self.visited={cell for cell in self.visited
                       if math.dist(position[:2],((cell[0]+.5)*self.CELL,(cell[1]+.5)*self.CELL))
                       <=self.UNLOAD_DISTANCE+2*self.CELL}

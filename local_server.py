@@ -34,7 +34,6 @@ from offline_bot_parcels import BotParcels,WorldParcels
 from offline_supply_drops import SupplyDrops,supply_vehicle
 from offline_vehicles import LAND_VEHICLES
 from offline_blast import BlastCombat
-from offline_death_loot import DeathLoot
 from offline_visibility import StaticVisibility
 from offline_zone_schedule import ZonePlan,ZoneSchedule
 from offline_match_status import SurvivorStatus,actor_kill_count,room_kill_broadcast,survivor_count
@@ -44,7 +43,7 @@ from service_pacing import ServiceCadence
 from service_log import ServiceLog, CaptureFile
 from service_position import BufferedPositionFeed
 from service_mailbox import BufferedMailbox
-from offline_lobby import NativeLobby, world_with_wardrobe
+from offline_lobby import MATCH_CANCELLED, NativeLobby, world_with_wardrobe
 
 
 WORLD_SEND_BATCH = 4
@@ -72,6 +71,8 @@ def main():
                         help='Prepare the experimental native Lua menu and a local file mailbox')
     parser.add_argument('--ingame-overlay', action='store_true',
                         help='Show the native Windows F6 menu over the game window; no HTTP or client files')
+    parser.add_argument('--launcher-control', action='store_true',
+                        help='Expose the local command mailbox to the desktop launcher and keep only the match HUD')
     parser.add_argument('--ingame-menu-collapsed', action='store_true',
                         help='Start the overlay compact, keeping keyboard focus in the aircraft/game')
     parser.add_argument('--aircraft-align-heading', action='store_true',
@@ -153,8 +154,6 @@ def main():
                         help='Send the original Thai outcome messages with the local match result')
     parser.add_argument('--world-bot-ai',action='store_true',
                         help='Experimental local perception/chase/fire; requires explicit combat and static bounds')
-    parser.add_argument('--world-death-loot',action='store_true',
-                        help='Opt-in weapon/reserve bundle at a dead bot position; 0x821 entities, not the original parcel')
     parser.add_argument('--world-bot-mode',choices=('target','patrol','combat'),default='combat',
                         help='Initial local bot mode; the native overlay can change it in-session')
     parser.add_argument('--world-throwable-combat',action='store_true',
@@ -292,13 +291,14 @@ def main():
             parser.error(f'Cannot synchronize lobby clock: {error}')
     if args.control_ui_port is not None and not 0 <= args.control_ui_port <= 65535:
         parser.error('--control-ui-port must be from 0 to 65535')
-    if args.ingame_control and args.ingame_overlay:
-        parser.error('Choose either the Lua experiment or the Windows overlay')
-    if (args.control_ui_port is not None or args.ingame_control or args.ingame_overlay) and not args.gameplay_prototype:
+    local_menu = args.ingame_control or args.ingame_overlay or args.launcher_control
+    if sum((args.ingame_control, args.ingame_overlay, args.launcher_control)) > 1:
+        parser.error('Choose one local menu')
+    if (args.control_ui_port is not None or local_menu) and not args.gameplay_prototype:
         parser.error('Control options require --gameplay-prototype')
     if args.control_open and args.control_ui_port is None:
         parser.error('--control-open requires --control-ui-port')
-    if args.control_vehicle_template and args.control_ui_port is None and not (args.ingame_control or args.ingame_overlay):
+    if args.control_vehicle_template and args.control_ui_port is None and not local_menu:
         parser.error('Control vehicle requires a control interface')
     control_vehicle_body = None
     if args.control_vehicle_template:
@@ -544,11 +544,19 @@ def main():
     if args.gameplay_random_aircraft_route and not any(mid==0x654b for mid,_ in map_push_specs):
         parser.error('A random aircraft route requires the map-load aircraft spawn')
     glass_panes={}
+    door_catalogue={}
+    if bot_visibility is not None and bot_visibility.doors is not None:
+        door_catalogue={door.entity:door for door,_ in bot_visibility.doors.items}
+    if bot_visibility is not None and bot_visibility.glass is not None:
+        glass_panes={pane.entity:pane.instance.position for pane,_ in bot_visibility.glass.items}
     if args.world_client_map:
         scene_entities=args.world_client_map/'ENTITYSTATUSINPXSCENE.XML'
         if scene_entities.is_file():
             from offline_glass import read_glass
             glass_panes=read_glass(scene_entities)
+            if args.gameplay_doors:
+                from offline_dynamic_doors import read_doors
+                door_catalogue={door.entity:door for door in read_doors(scene_entities)}
     supply_template = None
     if args.world_supply_drops:
         try:
@@ -629,11 +637,14 @@ def main():
             resources.callback(observer.feed.close)
             emit('self_position_observer_prepared',output=str(observer.output),
                  scope='Local self-memory reads only; original DataEngine exports forwarded')
-        control = ControlHub() if args.control_ui_port is not None or args.ingame_control or args.ingame_overlay else None
+        control = ControlHub() if args.control_ui_port is not None or local_menu else None
         mailbox = None
-        if args.ingame_control or args.ingame_overlay:
+        if local_menu:
             mailbox = IngameMailbox(root / 'recovery/private/ingame-control')
             mailbox.publish(control.snapshot())
+        if args.launcher_control:
+            resources.enter_context(OverlayProcess(mailbox.directory, hud_only=True))
+            emit('launcher_control_started', directory=str(mailbox.directory))
         if args.ingame_overlay:
             resources.enter_context(OverlayProcess(mailbox.directory, start_collapsed=args.ingame_menu_collapsed))
             emit('ingame_overlay_started', directory=str(mailbox.directory), hotkey='F6',
@@ -673,7 +684,6 @@ def main():
                 connection.settimeout(min(45, max(1, deadline - time.monotonic())))
                 connection.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
                 reader = FrameReader(connection)
-                cadence=ServiceCadence()
                 work_counts=dict(packets=0,population=0,control=0,position=0)
                 work_started=time.monotonic()
                 max_loop_seconds=max_background_seconds=max_dispatch_seconds=0.
@@ -682,25 +692,177 @@ def main():
                 world_batch_total = 0
                 challenge = os.urandom(16)
                 state = 'await_auth'
-                loaded_pushes_sent = False
+                loaded_pushes_sent = map_pushes_sent = player_pushes_sent = False
                 map_load_count = 0
-                map_pushes_sent = False
-                player_pushes_sent = False
+                cadence = None
                 profile = (NativeLobby(team_body, args.lobby_profile_file)
                            if args.native_lobby or args.world_wardrobe else None)
                 lobby = profile if args.native_lobby else None
                 wardrobe = profile.inventory if args.world_wardrobe else None
                 lobby_pushes = []
-                world_seed=args.world_seed if args.world_seed is not None else int.from_bytes(os.urandom(4),'big')
-                aircraft_origin=None
-                aircraft_end=tuple(args.gameplay_aircraft_route_end) if args.gameplay_aircraft_route_end else None
-                aircraft_exit_after=args.gameplay_auto_exit_seconds
-                if args.gameplay_random_aircraft_route:
-                    rng=random.Random(f'{world_seed}:aircraft')
-                    aircraft_origin,aircraft_end,last_jump=random_aircraft_route(rng,population_surface)
-                    aircraft_exit_after=math.dist(aircraft_origin,aircraft_end)*last_jump/args.gameplay_aircraft_route_speed
-                    emit('aircraft_route_selected',seed=world_seed,origin=aircraft_origin,endpoint=aircraft_end,
-                         exit_after_seconds=round(aircraft_exit_after,2))
+                native_scene = lobby is not None and any(mid == 0x0dcf for mid, _ in push_specs)
+                lobby_load_notice = None
+                match_scene_sent = False
+                aircraft_origin = aircraft_end = None
+                gameplay = control_session = bots = combat = population = None
+                ai = parcels = blast = zones = match_weather = glass = supplies = None
+                zone_damage = survivors = round_result = environment = weather = None
+                control_ready_after = None
+                posture_delta_sent = False
+                player_kills = 0
+
+                def reset_round():
+                    nonlocal aircraft_origin, aircraft_end, gameplay, control_session
+                    nonlocal bots, combat, population, ai, parcels, blast, zones
+                    nonlocal match_weather, glass, supplies, zone_damage, survivors, round_result
+                    nonlocal environment, weather, control_ready_after, posture_delta_sent, player_kills
+                    nonlocal loaded_pushes_sent, map_load_count, map_pushes_sent, player_pushes_sent
+                    nonlocal cadence, world_batch_total, match_scene_sent
+                    loaded_pushes_sent = map_pushes_sent = player_pushes_sent = False
+                    match_scene_sent = False
+                    map_load_count = world_batch_total = 0
+                    pending_world.clear()
+                    lobby_pushes.clear()
+                    cadence = ServiceCadence()
+                    if observer is not None:
+                        observer.feed.take()  # Discard the old map's last position.
+
+                    world_seed=args.world_seed if args.world_seed is not None else int.from_bytes(os.urandom(4),'big')
+                    aircraft_origin=None
+                    aircraft_end=tuple(args.gameplay_aircraft_route_end) if args.gameplay_aircraft_route_end else None
+                    aircraft_exit_after=args.gameplay_auto_exit_seconds
+                    if args.gameplay_random_aircraft_route:
+                        rng=random.Random(f'{world_seed}:aircraft')
+                        aircraft_origin,aircraft_end,last_jump=random_aircraft_route(rng,population_surface)
+                        aircraft_exit_after=math.dist(aircraft_origin,aircraft_end)*last_jump/args.gameplay_aircraft_route_speed
+                        emit('aircraft_route_selected',seed=world_seed,origin=aircraft_origin,endpoint=aircraft_end,
+                             exit_after_seconds=round(aircraft_exit_after,2))
+
+                    match_zones=zone_plan
+                    if args.world_random_zones:
+                        match_zones=zone_plan.randomize(random.Random(f'{world_seed}:zones'),population_surface)
+                        emit('zone_plan_selected',seed=world_seed,
+                             targets=[dict(x=stage.target.x,y=stage.target.y,radius=stage.target.radius)
+                                      for stage in match_zones.stages])
+                    environment = (EnvironmentSchedule(args.environment_hour,args.environment_ready_delay)
+                                   if args.environment_hour is not None
+                                   and args.environment_trigger == 'player-ready' else None)
+                    weather = (WeatherSchedule(args.environment_weather,
+                                               args.environment_weather_transition,
+                                               args.environment_weather_ready_delay)
+                               if args.environment_weather is not None else None)
+                    gameplay = OfflineGameplay(reload_original=args.gameplay_original_reload,reload_seconds=args.gameplay_reload_seconds,vitals_enabled=args.gameplay_vitals,throwables_enabled=args.gameplay_throwables,auto_board=args.gameplay_auto_seat,
+                        auto_board_delay=args.gameplay_auto_board_delay,
+                        magazine=args.gameplay_starting_magazine,
+                        empty_start=args.gameplay_empty_start,
+                        inventory_enabled=args.gameplay_inventory,state_file=args.gameplay_state_file,
+                        inventory_selftest=args.gameplay_inventory_selftest,
+                        ground_loot_enabled=args.gameplay_ground_loot,
+                        arsenal_enabled=args.gameplay_arsenal,
+                        scatter_loot=args.gameplay_scatter_loot,
+                        door_interactions=args.gameplay_doors,
+                        world_file=args.gameplay_world_file,
+                        opening_airdrop=args.gameplay_opening_airdrop,
+                        opening_glider_body=opening_glider_body,landing_height=landing_height,
+                        aircraft_route_end=aircraft_end,aircraft_continue_route=args.gameplay_random_aircraft_route,
+                        vehicle_config=args.gameplay_vehicle_config,
+                        actor_uid=TYPED_ACTOR_UID if args.gameplay_typed_uids else ACTOR_UID,
+                        vehicle_uid=TYPED_VEHICLE_UID if args.gameplay_typed_uids else JEEP_UID,
+                        initialize_vehicle=args.gameplay_initialize_vehicle,
+                        aircraft_route_speed=args.gameplay_aircraft_route_speed,
+                        auto_exit_after=aircraft_exit_after) if args.gameplay_prototype else None
+                    control_session = ControlSession(gameplay, control_vehicle_body,
+                        client_boarding=args.control_client_boarding,
+                        exit_visibility=bot_visibility) if control or args.world_populate else None
+                    bots=BotRoster(bot_profile,args.world_bots) if bot_profile is not None else None
+                    combat=BotCombat(gameplay,bots,bot_visibility) if args.world_bot_combat else None
+                    population = WorldPopulation(control_session,population_surface,world_seed,bots=bots,
+                        clusters=args.world_loot_clusters,vehicle_clusters=args.world_vehicle_clusters,
+                        extra_items=args.world_extra_items,bot_start_delay=args.world_bot_start_delay) if args.world_populate else None
+                    ai=BotAI(gameplay,bots,population,bot_visibility,mode=args.world_bot_mode) if args.world_bot_ai else None
+                    parcels = (BotParcels(gameplay,bots,ai) if ai is not None else
+                               WorldParcels(gameplay) if supply_template is not None else None)
+                    if ai is not None:
+                        bots.death_parcel = parcels.drop
+                    if control_session is not None:control_session.bot_ai=ai
+                    if control_session is not None and combat is not None:
+                        from offline_vehicle_impacts import VehicleImpacts
+                        control_session.vehicle_impacts=VehicleImpacts(gameplay,bots,bot_visibility)
+                    blast=BlastCombat(gameplay,bots,bot_visibility) if args.world_throwable_combat else None
+                    zones=ZoneSchedule(gameplay,population_surface,match_zones) if match_zones is not None else None
+                    match_weather=MatchWeather(world_seed,args.environment_weather or 2) if args.world_random_zones else None
+                    if glass_panes:
+                        from offline_glass import GlassState
+                        glass=GlassState(glass_panes)
+                    else:glass=None
+                    supplies = (SupplyDrops(gameplay,zones,parcels,supply_template,world_seed,bot_visibility)
+                                if supply_template is not None else None)
+                    if control_session is not None:
+                        control_session.zones=zones
+                        control_session.supplies=supplies
+                    if bots is not None:bots.zones=zones
+                    player_kills=0
+                    if bots is not None and native_result_name is not None:
+                        def native_bot_death(uid,killer,weapon,headshot):
+                            nonlocal player_kills
+                            if weapon is None:return []
+                            if killer == gameplay.actor_uid:
+                                killer_name = native_result_name.rstrip(b'\0')
+                            elif killer in bots.actors:
+                                killer_name = bots.name_for(killer).encode('ascii')
+                            else:
+                                killer_name = b''
+                            notices=[room_kill_broadcast(killer or 0,killer_name,uid,bots.name_for(uid).encode('ascii'),
+                                                         weapon,survivor_count(gameplay,bots),headshot=headshot,
+                                                         vehicle_impact=weapon in LAND_VEHICLES)]
+                            if killer==gameplay.actor_uid:
+                                player_kills+=1
+                                notices.append(actor_kill_count(gameplay.actor_uid,player_kills))
+                            return notices
+                        bots.death_notice=native_bot_death
+                    if args.world_zone_damage:
+                        from offline_zone_damage import ZoneDamage
+                        zone_damage=ZoneDamage(zones,bots,control_session)
+                    else:zone_damage=None
+                    survivors=SurvivorStatus(gameplay,bots) if args.world_survivor_status else None
+                    if args.world_round_result:
+                        from offline_round_result import LocalRoundResult
+                        round_result=LocalRoundResult(gameplay,bots)
+                        if control_session is not None and not args.world_native_result:
+                            control_session.round_result=round_result
+                    else:round_result=None
+                    if gameplay is not None:
+                        gameplay.doors.catalogue=door_catalogue
+                    if bot_visibility is not None and bot_visibility.doors is not None:
+                        bot_visibility.doors.states=gameplay.doors.states
+                        bot_visibility.doors.health=gameplay.doors.health
+                        bot_visibility.doors.destroyed=gameplay.doors.destroyed
+                        emit('world_door_collision_ready',doors=len(bot_visibility.doors.items),
+                             unmatched=bot_visibility.doors.fallback,destructible=sum(bool(d.parts) for d in door_catalogue.values()))
+                    if bot_visibility is not None and bot_visibility.glass is not None and glass is not None:
+                        bot_visibility.glass.destroyed=glass.broken
+                    if (args.gameplay_doors and combat is not None and bot_visibility is not None
+                            and (bot_visibility.doors is not None or bot_visibility.glass is not None)):
+                        from offline_glass import SceneShotDamage
+                        combat.scene_damage=SceneShotDamage(bot_visibility,gameplay.doors,glass)
+                    if bot_visibility is not None and bot_visibility.assets is not None:
+                        emit('world_collision_ready',**bot_visibility.assets.summary,
+                             scope='Owned source primitives; unmatched shapes use conservative bounds; dynamic doors pending')
+                    if population is not None:
+                        emit('world_population_ready',seed=world_seed,door_replies=args.gameplay_doors,
+                             experimental_peers=args.world_bots,scope='Synthetic finite scenario, not original AI/collision')
+                    control_ready_after = None
+                    posture_delta_sent=False
+                    if control is not None:
+                        control.disconnect()
+                    if gameplay is not None and gameplay.inventory is not None:
+                        emit('gameplay_inventory_ready',magazine=gameplay.magazine,reserve=gameplay.reserve,
+                             weapon_slot=gameplay.inventory.weapon_slot(),entries=len(gameplay.inventory.items),
+                             restored=bool((args.gameplay_world_file and args.gameplay_world_file.exists())
+                                           or (args.gameplay_state_file and args.gameplay_state_file.exists())),
+                             world_profile=str(args.gameplay_world_file) if args.gameplay_world_file else None,
+                             ground_stacks=len(gameplay.ground_loot.stacks) if gameplay.ground_loot else None)
+                reset_round()
 
                 def scene_push_body(message_id, path):
                     body = path.read_bytes()
@@ -709,115 +871,6 @@ def main():
                         emit('aircraft_scene_origin_sent',position=aircraft_origin)
                     return body
 
-                match_zones=zone_plan
-                if args.world_random_zones:
-                    match_zones=zone_plan.randomize(random.Random(f'{world_seed}:zones'),population_surface)
-                    emit('zone_plan_selected',seed=world_seed,
-                         targets=[dict(x=stage.target.x,y=stage.target.y,radius=stage.target.radius)
-                                  for stage in match_zones.stages])
-                environment = (EnvironmentSchedule(args.environment_hour,args.environment_ready_delay)
-                               if args.environment_hour is not None
-                               and args.environment_trigger == 'player-ready' else None)
-                weather = (WeatherSchedule(args.environment_weather,
-                                           args.environment_weather_transition,
-                                           args.environment_weather_ready_delay)
-                           if args.environment_weather is not None else None)
-                gameplay = OfflineGameplay(reload_original=args.gameplay_original_reload,reload_seconds=args.gameplay_reload_seconds,vitals_enabled=args.gameplay_vitals,throwables_enabled=args.gameplay_throwables,auto_board=args.gameplay_auto_seat,
-                    auto_board_delay=args.gameplay_auto_board_delay,
-                    magazine=args.gameplay_starting_magazine,
-                    empty_start=args.gameplay_empty_start,
-                    inventory_enabled=args.gameplay_inventory,state_file=args.gameplay_state_file,
-                    inventory_selftest=args.gameplay_inventory_selftest,
-                    ground_loot_enabled=args.gameplay_ground_loot,
-                    arsenal_enabled=args.gameplay_arsenal,
-                    scatter_loot=args.gameplay_scatter_loot,
-                    door_interactions=args.gameplay_doors,
-                    world_file=args.gameplay_world_file,
-                    opening_airdrop=args.gameplay_opening_airdrop,
-                    opening_glider_body=opening_glider_body,landing_height=landing_height,
-                    aircraft_route_end=aircraft_end,aircraft_continue_route=args.gameplay_random_aircraft_route,
-                    vehicle_config=args.gameplay_vehicle_config,
-                    actor_uid=TYPED_ACTOR_UID if args.gameplay_typed_uids else ACTOR_UID,
-                    vehicle_uid=TYPED_VEHICLE_UID if args.gameplay_typed_uids else JEEP_UID,
-                    initialize_vehicle=args.gameplay_initialize_vehicle,
-                    aircraft_route_speed=args.gameplay_aircraft_route_speed,
-                    auto_exit_after=aircraft_exit_after) if args.gameplay_prototype else None
-                control_session = ControlSession(gameplay, control_vehicle_body,
-                    client_boarding=args.control_client_boarding,
-                    exit_visibility=bot_visibility) if control or args.world_populate else None
-                bots=BotRoster(bot_profile,args.world_bots) if bot_profile is not None else None
-                combat=BotCombat(gameplay,bots,bot_visibility) if args.world_bot_combat else None
-                population = WorldPopulation(control_session,population_surface,world_seed,bots=bots,
-                    clusters=args.world_loot_clusters,vehicle_clusters=args.world_vehicle_clusters,
-                    extra_items=args.world_extra_items,bot_start_delay=args.world_bot_start_delay) if args.world_populate else None
-                ai=BotAI(gameplay,bots,population,bot_visibility,mode=args.world_bot_mode) if args.world_bot_ai else None
-                parcels = (BotParcels(gameplay,bots,ai) if ai is not None else
-                           WorldParcels(gameplay) if supply_template is not None else None)
-                if ai is not None:
-                    bots.death_parcel = parcels.drop
-                if control_session is not None:control_session.bot_ai=ai
-                if control_session is not None and combat is not None:
-                    from offline_vehicle_impacts import VehicleImpacts
-                    control_session.vehicle_impacts=VehicleImpacts(gameplay,bots,bot_visibility)
-                blast=BlastCombat(gameplay,bots,bot_visibility) if args.world_throwable_combat else None
-                zones=ZoneSchedule(gameplay,population_surface,match_zones) if match_zones is not None else None
-                match_weather=MatchWeather(world_seed,args.environment_weather or 2) if args.world_random_zones else None
-                if glass_panes:
-                    from offline_glass import GlassState
-                    glass=GlassState(glass_panes)
-                else:glass=None
-                supplies = (SupplyDrops(gameplay,zones,parcels,supply_template,world_seed,bot_visibility)
-                            if supply_template is not None else None)
-                if control_session is not None:
-                    control_session.zones=zones
-                    control_session.supplies=supplies
-                if bots is not None:bots.zones=zones
-                player_kills=0
-                if bots is not None and native_result_name is not None:
-                    def native_bot_death(uid,killer,weapon,headshot):
-                        nonlocal player_kills
-                        if weapon is None:return []
-                        killer_name=native_result_name.rstrip(b'\0') if killer else b''
-                        notices=[room_kill_broadcast(killer or 0,killer_name,uid,bots.name_for(uid).encode('ascii'),
-                                                     weapon,survivor_count(gameplay,bots),headshot=headshot,
-                                                     vehicle_impact=weapon in LAND_VEHICLES)]
-                        if killer==gameplay.actor_uid:
-                            player_kills+=1
-                            notices.append(actor_kill_count(gameplay.actor_uid,player_kills))
-                        return notices
-                    bots.death_notice=native_bot_death
-                if args.world_zone_damage:
-                    from offline_zone_damage import ZoneDamage
-                    zone_damage=ZoneDamage(zones,bots,control_session)
-                else:zone_damage=None
-                survivors=SurvivorStatus(gameplay,bots) if args.world_survivor_status else None
-                if args.world_round_result:
-                    from offline_round_result import LocalRoundResult
-                    round_result=LocalRoundResult(gameplay,bots)
-                    if control_session is not None and not args.world_native_result:
-                        control_session.round_result=round_result
-                else:round_result=None
-                if bot_visibility is not None and bot_visibility.doors is not None:
-                    bot_visibility.doors.states=gameplay.doors.states
-                    emit('world_door_collision_ready',doors=len(bot_visibility.doors.items),
-                         unmatched=bot_visibility.doors.fallback,scope='Local door rotation candidate; destructible glass pending')
-                if bot_visibility is not None and bot_visibility.assets is not None:
-                    emit('world_collision_ready',**bot_visibility.assets.summary,
-                         scope='Owned source primitives; unmatched shapes use conservative bounds; dynamic doors pending')
-                if population is not None:
-                    emit('world_population_ready',seed=world_seed,door_replies=args.gameplay_doors,
-                         experimental_peers=args.world_bots,scope='Synthetic finite scenario, not original AI/collision')
-                control_ready_after = None
-                posture_delta_sent=False
-                if control is not None:
-                    control.disconnect()
-                if gameplay is not None and gameplay.inventory is not None:
-                    emit('gameplay_inventory_ready',magazine=gameplay.magazine,reserve=gameplay.reserve,
-                         weapon_slot=gameplay.inventory.weapon_slot(),entries=len(gameplay.inventory.items),
-                         restored=bool((args.gameplay_world_file and args.gameplay_world_file.exists())
-                                       or (args.gameplay_state_file and args.gameplay_state_file.exists())),
-                         world_profile=str(args.gameplay_world_file) if args.gameplay_world_file else None,
-                         ground_stacks=len(gameplay.ground_loot.stacks) if gameplay.ground_loot else None)
                 def send_gameplay_timers():
                     was_seated=gameplay.seated
                     replies=gameplay.tick()
@@ -911,6 +964,8 @@ def main():
                                 raise ValueError('Lobby start push exceeds the wire bound')
                             response = struct.pack('>IHI', 1, push_id, push_id) + push_body
                             send(connection, 0, body=encrypt(response, key))
+                            if push_id == 0x0dcf:
+                                match_scene_sent = True
                             emit('lobby_start_push_sent', message_id=push_id, body_bytes=len(push_body), source=str(push_path))
                         loop_started=time.monotonic()
                         world_turn = True
@@ -968,6 +1023,10 @@ def main():
                                 send_application_batch(connection,supplies.tick(time.monotonic()),key)
                                 if supplies.last_event is not None:
                                     emit('local_supply_drop',**supplies.last_event)
+                        if combat is not None and state=='transport_ready' and loaded_pushes_sent and cadence.due('combat'):
+                            send_application_batch(connection,combat.tick(),key)
+                            for event in combat.tick_events:
+                                emit('bot_combat',**event)
                         if (population is not None and state == 'transport_ready' and loaded_pushes_sent
                                 and world_turn and not pending_world and cadence.due('population')):
                             work_counts['population']+=1
@@ -1000,12 +1059,6 @@ def main():
                             for event in ai.events:
                                 emit('bot_ai',**event)
                             phase_max['ai']=max(phase_max['ai'],time.monotonic()-phase_started)
-                        if combat is not None and state=='transport_ready' and loaded_pushes_sent and cadence.due('combat'):
-                            for response_id,response_body in combat.tick():
-                                response=struct.pack('>IHI',1,response_id,response_id)+response_body
-                                send(connection,0,body=encrypt(response,key))
-                            if combat.last_event is not None:
-                                emit('bot_combat',**combat.last_event)
                         if survivors is not None and state=='transport_ready' and loaded_pushes_sent and not pending_world:
                             for response_id,response_body in survivors.tick():
                                 response=struct.pack('>IHI',1,response_id,response_id)+response_body
@@ -1023,12 +1076,13 @@ def main():
                                     name_size = struct.unpack_from('>I', profile, 16)[0]
                                     killer_name = profile[20:20 + name_size - 1]
                                 for response_id, response_body in round_result.native_messages(
-                                        native_result_room, native_result_name, killer_uid=killer, killer_name=killer_name):
+                                        native_result_room, native_result_name, kills=player_kills,
+                                        killer_uid=killer, killer_name=killer_name):
                                     response = struct.pack('>IHI',1,response_id,response_id)+response_body
                                     send(connection,0,body=encrypt(response,key))
                                     emit('native_round_result_sent',message_id=response_id,body_bytes=len(response_body))
                             emit('local_round_result',result=round_result.state,
-                                 placement=round_result.placement,participants=round_result.size,
+                                 placement=round_result.placement,participants=round_result.size,kills=player_kills,
                                  scope='Native Thai outcome' if args.world_native_result else 'Local overlay')
                             send_control_commands()
                         # Advance timers even when the client is continuously
@@ -1061,6 +1115,8 @@ def main():
                             wait=min(.25,max(0,deadline-time.monotonic()))
                             if pending_world:
                                 wait=min(wait,ServiceCadence.INTERVALS['world_send'])
+                            if combat is not None and combat.has_pending_shot():
+                                wait=min(wait,ServiceCadence.INTERVALS['combat'])
                             if environment_timer:
                                 wait=min(wait,max(0,min(schedule.armed_at
                                                       for schedule in environment_schedules)
@@ -1105,8 +1161,26 @@ def main():
                             application = plain[encrypted_length:]
                             application_raw.write(application)
                             message_id = struct.unpack_from('>H', application, 4)[0] if len(application) >= 6 else None
+                            request_body = application[26:]
                             emit('application_message', bytes=len(application), message_id=message_id)
-                            lobby_replies = lobby.handle(message_id, application[26:]) if lobby is not None else None
+                            # Both observed quit-to-lobby flows send 02DD with
+                            # the return flag 2. Closing the client uses 0.
+                            active_exit = (message_id == 0x02dd and
+                                           request_body == struct.pack('>QII', 2, 0, 0))
+                            result_exit = (message_id == 0x702f and len(request_body) == 1
+                                           and round_result is not None and round_result.state in ('won', 'lost'))
+                            if lobby is not None and lobby.start_requested and (active_exit or result_exit):
+                                reset_round()
+                                lobby.return_to_lobby()
+                                emit('native_lobby_round_reset', reason='leave_match' if active_exit else 'result_closed')
+                            if (lobby is not None and message_id == 0x6e2b and len(request_body) == 1
+                                    and not loaded_pushes_sent and not match_scene_sent):
+                                if lobby.start_requested:
+                                    reset_round()
+                                    lobby.return_to_lobby()
+                                lobby_replies = [MATCH_CANCELLED]
+                            else:
+                                lobby_replies = lobby.handle(message_id, request_body) if lobby is not None else None
                             if lobby_replies is not None:
                                 for response_id, response_body in lobby_replies:
                                     response = struct.pack('>IHI', 1, response_id, response_id) + response_body
@@ -1182,11 +1256,15 @@ def main():
                                         emit('vehicle_board_request',**control_session.last_board_event)
                                     if control_session.last_exit_event is not None:
                                         emit('vehicle_exit_request',**control_session.last_exit_event)
-                                gameplay_replies=(gameplay.handle(message_id,application[26:])
-                                                  if control_replies is None else control_replies)
-                                if (message_id==0x6f59 and glass is not None and gameplay.actor_ready
-                                        and gameplay.vitals.current):
-                                    gameplay_replies.extend(glass.handle(application[26:],gameplay.actor_uid))
+                                duplicate_scene_hit=(message_id==0x6f59 and combat is not None
+                                                     and combat.suppress_duplicate_scene_hit(application[26:]))
+                                gameplay_replies=[]
+                                if not duplicate_scene_hit:
+                                    gameplay_replies=(gameplay.handle(message_id,application[26:])
+                                                      if control_replies is None else control_replies)
+                                    if (message_id==0x6f59 and glass is not None and gameplay.actor_ready
+                                            and gameplay.vitals.current):
+                                        gameplay_replies.extend(glass.handle(application[26:],gameplay.actor_uid))
                                 if control is not None and gameplay.seated!=was_seated:
                                     control.update(seated=gameplay.seated)
                                 if (message_id==0x3e80 and application[26:27]==b'\1'
@@ -1253,12 +1331,23 @@ def main():
                             # that even the second-DCD-only clock can stop the
                             # game loop after one MOVE_1, so normal launchers use
                             # the player-ready scheduler above.
-                            if message_id == 0x0DCD:
+                            load_notice = (message_id == 0x0DCD and (lobby is None or lobby.start_requested))
+                            map_load_trigger = 2
+                            if native_scene:
+                                load_notice = False
+                                map_load_trigger = 1
+                                if message_id == 0x0DCD and len(request_body) == 4:
+                                    if not lobby.start_requested:
+                                        lobby_load_notice = request_body
+                                    # A lobby DCD can arrive again during the
+                                    # transition. Only the match DCD loads the plane.
+                                    load_notice = match_scene_sent and request_body != lobby_load_notice
+                            if load_notice:
                                 map_load_count += 1
                             clock_due = (args.environment_hour is not None
                                 and args.environment_trigger == 'load' and (
                                     not args.environment_once or map_load_count >= 2))
-                            if message_id == 0x0DCD and clock_due:
+                            if load_notice and clock_due:
                                 clock_id, clock_body = environment_clock(args.environment_hour)
                                 response = struct.pack('>IHI', 1, clock_id, clock_id) + clock_body
                                 send(connection, 0, body=encrypt(response, key))
@@ -1267,7 +1356,7 @@ def main():
                                      trigger='load',
                                      load_notification=map_load_count,
                                      timestamp=struct.unpack_from('>I', clock_body, 4)[0])
-                            if message_id == 0x0DCD and map_load_count == 2 and not map_pushes_sent:
+                            if load_notice and map_load_count == map_load_trigger and not map_pushes_sent:
                                 map_pushes_sent = True
                                 for push_id, push_path in map_push_specs:
                                     push_body = push_path.read_bytes()
@@ -1283,8 +1372,7 @@ def main():
                                          body_bytes=len(push_body),
                                          body_sha256=hashlib.sha256(push_body).hexdigest(),
                                          source=str(push_path), load_notification=map_load_count)
-                            if (message_id == 0x0DCD and not loaded_pushes_sent
-                                    and (lobby is None or lobby.start_requested)):
+                            if load_notice and not loaded_pushes_sent:
                                 loaded_pushes_sent = True
                                 for push_id, push_path in loaded_push_specs:
                                     push_body = scene_push_body(push_id,push_path)
@@ -1450,6 +1538,15 @@ def main():
                                 emit('world_body_response_sent', body_bytes=len(reply_world_body),
                                      body_sha256=hashlib.sha256(reply_world_body).hexdigest(),
                                      source=str(args.world_body_file))
+                                # No clothing message is transmitted. The Thai
+                                # 0.2.15.5 client registers 433 message ids in
+                                # private/runtime-diag-1/packet-registrations.json;
+                                # the 2022 reference project's avatar ids
+                                # (0x73AA / 0x73A1 / 0x73B0) are NOT among them, and
+                                # 0x05FB is this build's item inventory, not clothing.
+                                # Sending garment rows on 0x05FB would corrupt the
+                                # inventory, so nothing is sent until the real
+                                # appearance message is identified.
                             elif roster is not None and message_id == 0x02E4:
                                 send(connection, 0, body=encrypt(roster, key))
                                 emit('roster_capture_response_sent', bytes=len(roster),

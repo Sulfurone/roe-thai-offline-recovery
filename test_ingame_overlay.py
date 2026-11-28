@@ -1,11 +1,13 @@
 """Window-lifecycle regression checks without opening a real desktop window."""
 from contextlib import ExitStack
+import ctypes
 from types import SimpleNamespace,ModuleType
 from unittest.mock import MagicMock,mock_open,patch
 import queue
 import os
+import subprocess
 import unittest
-from ingame_overlay import Overlay,Windows
+from ingame_overlay import Hotkey,Overlay,OverlayProcess,RawKeyboardPacket,VK_F6,Windows
 from ingame_client import MailboxClient
 
 
@@ -16,7 +18,7 @@ class Variable:
     def trace_add(self,*args):pass
 
 
-def menu(preview=False,collapsed=False):
+def menu(preview=False,collapsed=False,hud_only=False):
     root=MagicMock()
     root.state.return_value='withdrawn'
     root.winfo_reqheight.return_value=600
@@ -25,8 +27,8 @@ def menu(preview=False,collapsed=False):
     win.active.return_value=True
     win.bounds.return_value=(100,100,1920,1080)
     win.user.IsIconic.return_value=False
-    hotkey=SimpleNamespace(registered=True,events=queue.SimpleQueue())
-    args=SimpleNamespace(preview=preview,collapsed=collapsed,session=None,parent_pid=None,game_pid=None)
+    hotkey=SimpleNamespace(registered=True,raw_registered=False,events=queue.SimpleQueue())
+    args=SimpleNamespace(preview=preview,collapsed=collapsed,session=None,parent_pid=None,game_pid=None,hud_only=hud_only)
     tk,ttk=ModuleType('tkinter'),ModuleType('tkinter.ttk')
     tk.Tk=lambda:root;tk.StringVar=tk.IntVar=Variable
     tk.Toplevel=MagicMock()
@@ -49,6 +51,74 @@ def menu(preview=False,collapsed=False):
 
 
 class IngameOverlayTests(unittest.TestCase):
+    def test_launcher_hud_has_no_menu_entry_or_hotkey(self):
+        overlay=menu(hud_only=True)
+        overlay.show_match_hud=MagicMock()
+        self.assertIsNone(overlay.hotkey)
+        self.assertFalse(hasattr(overlay,'entry'))
+        overlay.client.state=lambda:{'ready':'1','zone_countdown':'0,15','supply_drop':'incoming,200,300,4'}
+        overlay.tick_hud()
+        self.assertEqual([call.args[0] for call in overlay.show_match_hud.call_args_list],['circle','supply'])
+        overlay.root.deiconify.assert_not_called()
+        overlay.root.bind.assert_not_called()
+
+    def test_raw_input_only_queues_f6_down_edges_in_game(self):
+        hotkey = Hotkey.__new__(Hotkey)
+        hotkey.windows = MagicMock()
+        hotkey.events = queue.SimpleQueue()
+        hotkey.active = MagicMock(return_value=False)
+        hotkey.raw_pressed = set()
+        hotkey.packet = RawKeyboardPacket()
+        read = hotkey.windows.user.GetRawInputData
+        read.return_value = ctypes.sizeof(hotkey.packet)
+        hotkey.packet.header.type = 1
+        hotkey.packet.header.device = 123
+
+        hotkey.packet.key = VK_F6
+        hotkey.receive_raw_f6(10)
+        hotkey.active.return_value = True
+        hotkey.receive_raw_f6(11)
+        self.assertTrue(hotkey.events.empty())
+
+        hotkey.packet.flags = 1
+        hotkey.receive_raw_f6(12)
+        hotkey.packet.flags = 0
+        hotkey.packet.key = ord('A')
+        hotkey.receive_raw_f6(13)
+        self.assertTrue(hotkey.events.empty())
+
+        hotkey.packet.key = VK_F6
+        hotkey.receive_raw_f6(14)
+        hotkey.receive_raw_f6(15)
+        self.assertEqual(hotkey.events.get_nowait(), 'raw-input')
+        self.assertTrue(hotkey.events.empty())
+        hotkey.packet.flags = 1
+        hotkey.receive_raw_f6(16)
+        hotkey.packet.flags = 0
+        hotkey.receive_raw_f6(17)
+        self.assertEqual(hotkey.events.get_nowait(), 'raw-input')
+
+    def test_raw_f6_opens_and_closes_once_without_polling_legacy_key_state(self):
+        overlay = menu()
+        overlay.tick()
+        overlay.hotkey.raw_registered = True
+        overlay.hotkey.events.put('raw-input')
+        overlay.poll_f6()
+        self.assertTrue(overlay.expanded)
+        overlay.hotkey.events.put('raw-input')
+        overlay.poll_f6()
+        self.assertFalse(overlay.expanded)
+        overlay.win.user.GetAsyncKeyState.assert_not_called()
+
+    def test_overlay_process_does_not_inherit_server_lifetime_pipe(self):
+        with patch('ingame_overlay.sys.platform', 'win32'), \
+                patch.object(subprocess, 'CREATE_NO_WINDOW', 0x08000000, create=True), \
+                patch('pathlib.Path.open', mock_open()), \
+                patch('ingame_overlay.subprocess.Popen') as popen:
+            popen.return_value.poll.return_value = 0
+            with OverlayProcess('.'):
+                self.assertEqual(popen.call_args.kwargs['stdin'], subprocess.DEVNULL)
+
     def test_mailbox_retries_a_windows_replace_collision(self):
         client=MailboxClient('.')
         opened=mock_open(read_data=b'token='+b'a'*32+b'\nready=1\n')

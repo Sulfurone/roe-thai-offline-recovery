@@ -10,10 +10,11 @@ from test_control_panel import jeep_template
 
 
 class VehicleImpactTests(unittest.TestCase):
-    def test_driver_physics_can_eliminate_bot_and_broadcast_vehicle_cause(self):
+    def test_one_moderate_impact_eliminates_full_health_bot_and_credits_driver(self):
         game,bots,_,victim=fixture()
         start=game.player_position
         bots.actors[victim]['position']=(start[0]+200,*start[1:])
+        bots.vitals[victim].current=bots.vitals[victim].maximum
         bots.death_notice=lambda uid,killer,config,_: [room_kill_broadcast(
             killer,b'Test',uid,b'AI-1',config,1,vehicle_impact=True)]
         control=ControlSession(game,jeep_template(),client_boarding=True)
@@ -23,18 +24,18 @@ class VehicleImpactTests(unittest.TestCase):
         car.vehicle_initialized=True
 
         def move(x,at):
-            body=struct.pack('>QIB3iB3f',car.vehicle_uid,0,0,start[0]+x,*start[1:],0,1700,0,0)+bytes(23)
+            body=struct.pack('>QIB3iB3f',car.vehicle_uid,0,0,start[0]+x,*start[1:],0,808,0,0)+bytes(31)
             with patch('control_actions.time.monotonic',return_value=at):
                 return control.handle(0x6549,body)
 
         self.assertEqual(move(0,10),[])
         control.handle(0x6541,struct.pack('>QI',car.vehicle_uid,1))
         self.assertEqual(move(0,11),[])
-        hits=move(350,11.2)
+        hits=move(160,11.2)
         self.assertEqual(bots.vitals[victim].current,0)
         self.assertEqual([mid for mid,_ in hits],[0x1069,0x533,0x480])
         self.assertEqual(struct.unpack_from('>3I',hits[-1][1],len(hits[-1][1])-17),(1,101,4))
-        self.assertEqual(move(500,11.4),[])
+        self.assertEqual(move(320,11.4),[])
 
     def test_stationary_teleport_upper_floor_and_wall_do_not_hit(self):
         game,bots,_,victim=fixture()

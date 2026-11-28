@@ -31,11 +31,11 @@ for message,body in packets:
         if actual!=expected:
             raise ValueError('Basic peer profile lost its actual map spawn position')
 cars=list(control.vehicles.values())
-if len(cars)!=3 or len(bots.actors)!=1:
-    raise ValueError('Expected three road Jeeps and one outdoor peer candidate')
+if len(cars)!=1 or len(bots.actors)!=1:
+    raise ValueError('Expected one residential roadside vehicle and one outdoor peer candidate')
 for vehicle in cars:
     car=vehicle.vehicle_position
-    if client_map.is_road(*car[:2]) or not any(client_map.is_road(car[0]+dx,car[1]+dy)
+    if not client_map.by_housing(*car[:2]) or client_map.is_road(*car[:2]) or not any(client_map.is_road(car[0]+dx,car[1]+dy)
         for dx in range(-600,601,200) for dy in range(-600,601,200)):
         raise ValueError('Car is not beside the road')
 auto_stacks=list(game.ground_loot.stacks.values())[1:]

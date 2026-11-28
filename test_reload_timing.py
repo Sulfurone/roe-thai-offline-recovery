@@ -66,7 +66,7 @@ class ReloadTimingTests(unittest.TestCase):
         g=game();g.reload_seconds=0;g.reload_original=True
         self.begin(g)
         self.assertEqual(g.tick(101.89),[])
-        self.assertEqual([m for m,b in g.tick(101.91)],[0x4a0,0x3e82])
+        self.assertEqual([m for m,b in g.tick(101.91)],[0x3e82,0x3e82])
         self.assertEqual((g.magazine,g.inventory.reserve_for(30001)),(26,0))
         for reserve,wait,loaded in ((5,4.06,5),(2,1.96,2)):
             g=game();g.reload_seconds=0;g.reload_original=True
@@ -78,6 +78,23 @@ class ReloadTimingTests(unittest.TestCase):
             self.assertEqual(g.tick(100+wait-.01),[])
             self.assertEqual([m for m,b in g.tick(100+wait+.01)],[0x4a0,0x3e82])
             self.assertEqual((g.magazine,g.inventory.reserve_for(30004)),(loaded,0))
+
+    def test_groza_uses_inventory_update_after_its_native_animation_time(self):
+        for initial in (0,19):
+            with self.subTest(initial=initial):
+                g=game()
+                g.reload_original=True
+                g.inventory.items={key:replace(item,template=10205 if key==(1,1) else 30002)
+                                   for key,item in g.inventory.items.items()}
+                g.set_weapon_magazine((1,1),initial)
+                self.assertEqual(self.begin(g),[(0x49d,struct.pack('>II',1,0))])
+                self.assertEqual(g.tick(102.24),[])
+                self.assertEqual((g.magazine,g.inventory.reserve_for(30002)),(initial,7))
+                gun_delta,reserve_delta=g.tick(102.25)
+                self.assertEqual(gun_delta,g.inventory.delta([(1,1)]))
+                self.assertEqual(reserve_delta[0],0x3e82)
+                self.assertEqual((g.magazine,g.inventory.reserve_for(30002)),(initial+7,0))
+                self.assertEqual(g.tick(103),[])
 
     def test_extra_shells_acquired_during_reload_cannot_skip_their_loading_time(self):
         g=game();g.reload_seconds=0;g.reload_original=True

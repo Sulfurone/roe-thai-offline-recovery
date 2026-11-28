@@ -12,6 +12,30 @@ from offline_visibility import StaticVisibility
 
 
 class DoorCollisionTests(unittest.TestCase):
+    def test_damage_uses_hit_position_and_preserves_open_state_and_other_parts(self):
+        door=Door(67,Instance('door.xml',(0,0,7000),(0,0,0),1),(0,-1.68,1.68),0,((9,30),)*4)
+        state=DoorState({door.entity:door})
+        actor=0x1000000000100
+        state.handle(struct.pack('>II',67,2))
+
+        def report(amount, *, x=0, owner=actor, extra=0, entity=67):
+            context=struct.pack('<QI3f',owner,1,x,0,7100)+bytes(48)
+            return struct.pack('>7I',entity,4,extra,amount,0,0,72)+context
+
+        for bad in (report(8),report(20,x=800),report(20,owner=actor+1),
+                    report(20,extra=1),report(20,entity=68),report(20)[:-1]):
+            self.assertEqual(state.damage(bad,actor),[])
+        for amount,remaining in ((20,10),(30,0),(30,None)):
+            hit=report(amount)
+            replies=state.damage(hit,actor)
+            if remaining is None:
+                self.assertEqual(replies,[])
+                continue
+            self.assertEqual(replies,[(0x6f56,struct.pack('>9I',1,67,2,4,30,remaining,30,30,72)+hit[28:])])
+        self.assertEqual(state.handle(struct.pack('>II',67,0)),
+                         [(0x6f55,struct.pack('>8I',67,0,4,30,0,30,30,0))])
+        self.assertFalse(state.destroyed)
+
     def test_closed_open_both_sides_and_reclose_follow_same_native_state_dictionary(self):
         model=Model([primitive('box',(50,0,100),extents=(50,3,100))])
         door=Door(67,Instance('own.xml',(0,0,7000),(0,0,0),1),(0,-math.pi/2,math.pi/2),0)

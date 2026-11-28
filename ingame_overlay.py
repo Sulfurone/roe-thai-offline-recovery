@@ -19,10 +19,33 @@ from offline_items import SPAWNABLE_EXTRA_ITEMS as EXTRA_ITEMS
 from offline_vehicles import SPAWNABLE_LAND_VEHICLES as LAND_VEHICLES
 
 
+VK_F6 = 0x75
+WM_INPUT = 0x00FF
+WM_HOTKEY = 0x0312
+HOTKEY_ID = 0x524F
+
+
+class RawInputDevice(ctypes.Structure):
+    _fields_ = [('usage_page', wt.USHORT), ('usage', wt.USHORT),
+                ('flags', wt.DWORD), ('target', wt.HWND)]
+
+
+class RawInputHeader(ctypes.Structure):
+    _fields_ = [('type', wt.DWORD), ('size', wt.DWORD),
+                ('device', wt.HANDLE), ('code', wt.WPARAM)]
+
+
+class RawKeyboardPacket(ctypes.Structure):
+    _fields_ = [('header', RawInputHeader), ('scan_code', wt.USHORT),
+                ('flags', wt.USHORT), ('reserved', wt.USHORT), ('key', wt.USHORT),
+                ('message', wt.UINT), ('extra', wt.ULONG)]
+
+
 class OverlayProcess(AbstractContextManager):
-    def __init__(self, directory, start_collapsed=False):
+    def __init__(self, directory, start_collapsed=False, *, hud_only=False):
         self.directory = Path(directory)
         self.start_collapsed = start_collapsed
+        self.hud_only = hud_only
 
     def __enter__(self):
         if sys.platform != 'win32':
@@ -34,7 +57,12 @@ class OverlayProcess(AbstractContextManager):
                          '--parent-pid', str(os.getpid())]
             if self.start_collapsed:
                 arguments.append('--collapsed')
-            self.process = subprocess.Popen(arguments, stdout=self.log, stderr=self.log,
+            if self.hud_only:
+                arguments.append('--hud-only')
+            # The server may be blocked reading the launcher's lifetime pipe.
+            # On Windows, Python startup can block if it inherits that input.
+            self.process = subprocess.Popen(arguments, stdin=subprocess.DEVNULL,
+                stdout=self.log, stderr=self.log,
                 creationflags=subprocess.CREATE_NO_WINDOW)
         except BaseException:
             self.log.close()
@@ -76,9 +104,19 @@ class Windows:
         self.user.ClientToScreen.argtypes = [wt.HWND, ctypes.POINTER(wt.POINT)]
         self.user.RegisterHotKey.argtypes = [wt.HWND, ctypes.c_int, wt.UINT, wt.UINT]
         self.user.UnregisterHotKey.argtypes = [wt.HWND, ctypes.c_int]
-        self.user.PeekMessageW.argtypes = [ctypes.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT, wt.UINT]
         self.user.GetMessageW.argtypes = [ctypes.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT]
         self.user.PostThreadMessageW.argtypes = [wt.DWORD, wt.UINT, wt.WPARAM, wt.LPARAM]
+        self.user.CreateWindowExW.argtypes = [wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.HWND,
+            wt.HMENU, wt.HINSTANCE, ctypes.c_void_p]
+        self.user.CreateWindowExW.restype = wt.HWND
+        self.user.DestroyWindow.argtypes = [wt.HWND]
+        self.user.DefWindowProcW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+        self.user.DefWindowProcW.restype = wt.LPARAM
+        self.user.RegisterRawInputDevices.argtypes = [ctypes.POINTER(RawInputDevice), wt.UINT, wt.UINT]
+        self.user.GetRawInputData.argtypes = [wt.HANDLE, wt.UINT, ctypes.c_void_p,
+            ctypes.POINTER(wt.UINT), wt.UINT]
+        self.user.GetRawInputData.restype = wt.UINT
         self.kernel.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
         self.kernel.OpenProcess.restype = wt.HANDLE
         self.kernel.WaitForSingleObject.argtypes = [wt.HANDLE, wt.DWORD]
@@ -132,31 +170,67 @@ class Windows:
 
 
 class Hotkey:
-    """A dedicated message queue keeps Tk from consuming WM_HOTKEY."""
-    def __init__(self, windows):
+    """Receive F6 in a dedicated Windows message queue."""
+    def __init__(self, windows, active):
         self.windows = windows
+        self.active = active
         self.events = queue.SimpleQueue()
         self.started = threading.Event()
         self.registered = False
+        self.raw_registered = False
+        self.raw_pressed = set()
+        self.packet = RawKeyboardPacket()
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.thread.start()
         self.started.wait(2)
 
+    def register_raw_keyboard(self, target, flags):
+        device = RawInputDevice(1, 6, flags, target)  # Generic Desktop / Keyboard
+        return self.windows.user.RegisterRawInputDevices(
+            ctypes.byref(device), 1, ctypes.sizeof(device))
+
+    def receive_raw_f6(self, handle):
+        packet = self.packet
+        size = wt.UINT(ctypes.sizeof(packet))
+        copied = self.windows.user.GetRawInputData(
+            handle, 0x10000003, ctypes.byref(packet), ctypes.byref(size),
+            ctypes.sizeof(RawInputHeader))  # RID_INPUT
+        if copied != ctypes.sizeof(packet) or packet.header.type != 1 or packet.key != VK_F6:
+            return
+        device = packet.header.device
+        if packet.flags & 1:  # RI_KEY_BREAK
+            self.raw_pressed.discard(device)
+        elif device not in self.raw_pressed:
+            self.raw_pressed.add(device)
+            if self.active():
+                self.events.put('raw-input')
+
     def run(self):
         self.ident = self.windows.kernel.GetCurrentThreadId()
         user = self.windows.user
-        self.registered = bool(user.RegisterHotKey(None, 0x524f, 0x4000, 0x75))
-        print(f'HOTKEY_REGISTERED={int(self.registered)}', flush=True)
+        listener = user.CreateWindowExW(
+            0, 'STATIC', '', 0, 0, 0, 0, 0, wt.HWND(-3), None, None, None)  # HWND_MESSAGE
+        self.raw_registered = bool(listener and self.register_raw_keyboard(listener, 0x100))
+        if not self.raw_registered:
+            self.registered = bool(user.RegisterHotKey(None, HOTKEY_ID, 0x4000, VK_F6))
+        print(f'F6_RAW_INPUT={int(self.raw_registered)} HOTKEY_REGISTERED={int(self.registered)}', flush=True)
         self.started.set()
-        if self.registered:
+        try:
             message = wt.MSG()
-            try:
-                while user.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
-                    if message.message == 0x312 and message.wParam == 0x524f:
-                        print('HOTKEY_RECEIVED', flush=True)
-                        self.events.put(True)
-            finally:
-                user.UnregisterHotKey(None, 0x524f)
+            listening = self.raw_registered or self.registered
+            while listening and user.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
+                if message.message == WM_INPUT and message.hWnd == listener:
+                    self.receive_raw_f6(message.lParam)
+                    user.DefWindowProcW(listener, WM_INPUT, message.wParam, message.lParam)
+                elif message.message == WM_HOTKEY and message.wParam == HOTKEY_ID:
+                    self.events.put('registered-hotkey')
+        finally:
+            if self.raw_registered:
+                self.register_raw_keyboard(None, 1)  # RIDEV_REMOVE
+            if self.registered:
+                user.UnregisterHotKey(None, HOTKEY_ID)
+            if listener:
+                user.DestroyWindow(listener)
 
     def close(self):
         if self.thread.is_alive():
@@ -177,9 +251,6 @@ class Overlay:
         self.root.configure(bg='#151e27')
         self.root.resizable(False, False)
         self.root.attributes('-topmost', True)
-        self.root.protocol('WM_DELETE_WINDOW', self.toggle)
-        self.root.bind('<Escape>', lambda _: self.toggle())
-        self.root.bind('<F6>', lambda _: self.request_toggle('tk'))
         # Gameplay starts with no mapped Tk window. Map readiness, landing and
         # focus changes must never open the menu or take game keyboard focus.
         self.expanded, self.game, self.was_ready = bool(args.preview), None, False
@@ -189,6 +260,16 @@ class Overlay:
         self.input_context = None
         self.parent = (self.win.kernel.OpenProcess(0x100000, False, args.parent_pid)
                        if args.parent_pid else None)
+        self.match_hud={}
+        self.hotkey=None
+        if getattr(args,'hud_only',False):
+            self.root.protocol('WM_DELETE_WINDOW', self.root.destroy)
+            ttk.Style(self.root).configure('TLabel',background='#151e27',foreground='#e3eaf0',
+                                           font=('Microsoft YaHei UI',10))
+            self.root.after(200,self.tick_hud)
+            return
+        self.root.protocol('WM_DELETE_WINDOW', self.toggle)
+        self.root.bind('<Escape>', lambda _: self.toggle())
         self.buttons = []
         self.combos = []
         self.enabled = None
@@ -209,7 +290,8 @@ class Overlay:
         self.shell.pack(fill='both', expand=True)
         header = ttk.Frame(self.shell)
         header.pack(fill='x')
-        ttk.Label(header, text='离线控制', font=('Microsoft YaHei UI', 16, 'bold')).pack(side='left')
+        ttk.Label(header, text='离线控制',
+                  font=('Microsoft YaHei UI', 16, 'bold')).pack(side='left')
         self.toggle_button = ttk.Button(header, text='收起 · F6', command=self.toggle)
         self.toggle_button.pack(side='right')
         ttk.Label(self.shell, textvariable=self.status).pack(anchor='w', pady=(6, 12))
@@ -254,7 +336,7 @@ class Overlay:
         self.bot_mode=tk.StringVar(value=BOT_MODE_NAMES[1])
         self.combo(bots,'行为模式',self.bot_mode,list(BOT_MODE_NAMES.values()))
         self.action(bots,'应用机器人模式',self.send_bot_mode)
-        ttk.Label(bots,text='落地后附近生成最多 3 名机器人。默认巡逻、不反击。\n切到对战后会攻击；死亡后本轮不复活。',wraplength=330).pack(anchor='w',pady=12)
+        ttk.Label(bots,text='切到对战后人机会反击；死亡后本轮不复活。',wraplength=330).pack(anchor='w',pady=12)
         ttk.Label(bots,textvariable=self.peer_hint,wraplength=330).pack(anchor='w',pady=(8,0))
         ttk.Separator(self.body).pack(fill='x', pady=12)
         ttk.Label(self.body, textvariable=self.result, wraplength=350, justify='left').pack(anchor='w')
@@ -264,10 +346,9 @@ class Overlay:
             self.expanded = False
             self.body.pack_forget()
             self.toggle_button.configure(text='展开 · F6')
-        # NOREPEAT prevents one held F6 from repeatedly opening and closing.
-        self.hotkey = Hotkey(self.win)
-        if not self.hotkey.registered:
-            self.result.set('F6 已被其他程序占用，可点击“收起”与悬浮按钮。')
+        self.hotkey = Hotkey(self.win, self.can_toggle)
+        if not self.hotkey.raw_registered:
+            self.root.bind('<F6>', lambda _: self.request_toggle('tk'))
         self.root.after(200, self.tick)
         self.root.after(40, self.poll_f6)
         self.entry=tk.Toplevel(self.root)
@@ -281,7 +362,6 @@ class Overlay:
         self.entry.update_idletasks()
         self.win.no_activate(self.entry.winfo_id())
         self.entry_geometry=None
-        self.match_hud={}
 
     def combo(self, parent, label, variable, values):
         self.ttk.Label(parent, text=label).pack(anchor='w', pady=(0, 5))
@@ -307,6 +387,7 @@ class Overlay:
         button.pack(fill='x', pady=(12, 0))
         button.configure(state='disabled')
         self.buttons.append(button)
+        return button
 
     def weapon_info(self, *_):
         ident = next(i for i in self.weapon_ids if WEAPON_NAMES[i] == self.weapon.get())
@@ -365,10 +446,13 @@ class Overlay:
                 self.root.withdraw()
                 self.win.user.SetForegroundWindow(self.game)
 
+    def can_toggle(self):
+        return self.args.preview or self.win.active(self.game)
+
     def request_toggle(self, source):
-        if self.args.preview or self.game and self.win.active(self.game):
+        if self.can_toggle():
             now = time.monotonic()
-            if now - self.last_toggle >= .3:
+            if source == 'raw-input' or now - self.last_toggle >= .3:
                 self.last_toggle = now
                 print('F6_TOGGLE ' + source, flush=True)
                 self.toggle('f6:'+source)
@@ -376,13 +460,18 @@ class Overlay:
             print(f'F6_INACTIVE source={source} game={self.game}',flush=True)
 
     def poll_f6(self):
+        while not self.hotkey.events.empty():
+            self.request_toggle(self.hotkey.events.get_nowait())
+        if self.hotkey.raw_registered:
+            self.root.after(40, self.poll_f6)
+            return
         # Some game input modes swallow WM_HOTKEY. Observe only the dedicated
         # F6 key, without hooks, input injection, or changing the game's input.
-        state = self.win.user.GetAsyncKeyState(0x75)
+        state = self.win.user.GetAsyncKeyState(VK_F6)
         down = bool(state & 0x8000)
         # Flush old key state when entering game focus, then retain both quick
         # taps and rising edges while that game/overlay process is foreground.
-        active=bool(self.args.preview or self.game and self.win.active(self.game))
+        active=bool(self.can_toggle())
         foreground=self.win.user.GetForegroundWindow()
         context=(self.game,foreground,active,self.expanded)
         if context!=self.input_context or state:
@@ -448,6 +537,22 @@ class Overlay:
         self.show_match_hud('supply',supply,
             f'{supply_width}x30{x+max(0,width-supply_width-24):+d}{y+max(0,top-35):+d}')
 
+    def tick_hud(self):
+        if self.parent and self.win.kernel.WaitForSingleObject(self.parent,0)==0:
+            self.root.destroy()
+            return
+        state={}
+        bounds=None
+        try:
+            game=self.win.game_window(self.args.game_pid)
+            if game and not self.win.user.IsIconic(game) and self.win.active(game):
+                state=self.client.state()
+                if state.get('ready')=='1':bounds=self.win.bounds(game)
+        except (OSError,ValueError):
+            pass
+        self.update_match_hud(state,bounds)
+        self.root.after(200,self.tick_hud)
+
     def tick(self):
         try:
             if self.parent and self.win.kernel.WaitForSingleObject(self.parent, 0) == 0:
@@ -463,9 +568,6 @@ class Overlay:
                     self.root.destroy()
                     return
             self.game = game
-            while not self.hotkey.events.empty():
-                self.hotkey.events.get_nowait()
-                self.request_toggle('registered-hotkey')
             state = self.client.state() if self.client else {}
             ready = state.get('ready') == '1'
             if state.get('position'):
@@ -537,7 +639,7 @@ class Overlay:
         try:
             self.root.mainloop()
         finally:
-            self.hotkey.close()
+            if self.hotkey is not None:self.hotkey.close()
             if self.parent:
                 self.win.kernel.CloseHandle(self.parent)
 
@@ -549,6 +651,7 @@ def main():
     parser.add_argument('--parent-pid', type=int)
     parser.add_argument('--preview', action='store_true')
     parser.add_argument('--collapsed', action='store_true', help='Legacy option; gameplay menus now always start hidden')
+    parser.add_argument('--hud-only', action='store_true', help='Show match timers without a menu or hotkey')
     args = parser.parse_args()
     if sys.platform != 'win32':
         parser.error('Windows is required')

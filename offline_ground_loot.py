@@ -8,7 +8,7 @@ import math
 import struct
 import time
 from offline_inventory import Item,MAX_AMMO,supported,stack_limit,item_fields,read_item,item_uids
-from offline_weapons import magazine_capacity,AMMUNITION,is_weapon
+from offline_weapons import magazine_capacity,AMMUNITION,WEAPONS,is_weapon
 from offline_items import EXTRA_ITEMS,is_extra
 
 # Server working-set bound for independent 0x821 entities. This is unrelated
@@ -111,6 +111,33 @@ class OfflineGroundLoot:
         self.announced=True
         return [stack.spawn() for stack in self.stacks.values()]
 
+    def release_plan(self,item,position,magazine,next_uid,*,replacing=False):
+        """Reserve enough room for the complete ground drop before changing a slot."""
+        weapon=is_weapon(item)
+        parts=[part for _,part in sorted(item.parts)]
+        bare=replace(item,parts=()) if parts else item
+        overflow=magazine-min(magazine,magazine_capacity(bare)) if weapon else 0
+        if overflow:
+            if next_uid>=2**64-1:
+                return None
+            parts.append(Item(3,WEAPONS[item.template].ammunition,next_uid,overflow))
+        if (len(self.stacks)-int(replacing)+1+len(parts)>MAX_GROUND_STACKS
+                or self.next_entity+1+len(parts)>2**32):
+            return None
+        x,y,z=position
+        entries=[(bare,position,magazine-overflow)]
+        directions=((1,0),(1,1),(0,1),(-1,1),(-1,0),(-1,-1),(0,-1),(1,-1))
+        for part,(dx,dy) in zip(parts,directions):
+            px=x+45*dx if abs(x+45*dx)<2000000 else x-90*dx
+            py=y+45*dy if abs(y+45*dy)<2000000 else y-90*dy
+            entries.append((part,(px,py,z),0))
+        return entries
+
+    def release(self,entries,inventory):
+        stacks=[self.add(*entry) for entry in entries]
+        inventory.next_uid=max(inventory.next_uid,*(stack.item.uid+1 for stack in stacks))
+        return [stack.spawn() for stack in stacks]
+
     def pickup(self,body,inventory,actor_uid,player_position,can_interact,*,remember=True,selected_slot=0):
         self.last_rejection=None
         if len(body) not in (33,41):
@@ -146,14 +173,17 @@ class OfflineGroundLoot:
                 self.last_rejection={'reason':'attachment_destination','entity':entity}
                 return self.error(entity)
             previous=dict(inventory.items[key].parts).get(destination)
-            if previous is not None and not self.can_replace_pickup():
-                return self.error(entity)
+            replacement=[]
+            if previous is not None:
+                replacement=self.release_plan(previous,stack.position,0,inventory.next_uid,replacing=True)
+                if replacement is None:
+                    return self.error(entity)
             installed=inventory.install_ground_part(key,destination,stack.item)
             if installed is None:
                 self.last_rejection={'reason':'attachment_ammunition_space','entity':entity}
                 return self.error(entity)
-            changed,previous=installed
-            return self.complete_pickup(stack,slot,inventory,changed,previous,0,remember,now)
+            changed,_=installed
+            return self.complete_pickup(stack,slot,inventory,changed,replacement,remember,now)
         wearable=stack.item.kind==20 and is_extra(stack.item)
         weapon=is_weapon(stack.item)
         if automatic and weapon:
@@ -178,6 +208,14 @@ class OfflineGroundLoot:
             return self.error(entity)
         target=inventory.items.get(key)
         replace_equipped=wearable or weapon
+        replacement=[]
+        if replace_equipped and target is not None:
+            rounds=inventory.weapon_magazines.get(target.uid,0)
+            replacement=self.release_plan(target,stack.position,rounds,max(inventory.next_uid,stack.item.uid+1),
+                                          replacing=True)
+            if replacement is None:
+                self.last_rejection={'reason':'replacement_entity_limit','entity':entity}
+                return self.error(entity)
         ammo_pickup=stack.item.kind==3 and key[0]==2
         if ammo_pickup:
             # Even the native explicit-slot pickup can name a new bag slot.
@@ -191,9 +229,6 @@ class OfflineGroundLoot:
                 return self.error(entity)
         else:
             changed=[key]
-        if replace_equipped and target is not None and not self.can_replace_pickup():
-            self.last_rejection={'reason':'replacement_entity_limit','entity':entity}
-            return self.error(entity)
         if not replace_equipped and not ammo_pickup and target is not None and (stack_limit(stack.item)<=1 or target.kind!=stack.item.kind or target.template!=stack.item.template
                                    or target.count+stack.item.count>stack_limit(stack.item)):
             self.last_rejection={'reason':'occupied_or_full','entity':entity}
@@ -203,18 +238,15 @@ class OfflineGroundLoot:
                                   if target and not replace_equipped else stack.item)
         if weapon:
             inventory.weapon_magazines[stack.item.uid]=stack.magazine
-        previous=target if replace_equipped else None
-        previous_magazine=inventory.weapon_magazines.pop(previous.uid,0) if previous and is_weapon(previous) else 0
-        return self.complete_pickup(stack,slot,inventory,changed,previous,previous_magazine,remember,now)
+            if target is not None:
+                inventory.weapon_magazines.pop(target.uid,None)
+        return self.complete_pickup(stack,slot,inventory,changed,replacement,remember,now)
 
-    def can_replace_pickup(self):
-        return self.next_entity<2**32 and len(self.stacks)<=MAX_GROUND_STACKS
-
-    def complete_pickup(self,stack,slot,inventory,changed,previous,magazine,remember,now):
+    def complete_pickup(self,stack,slot,inventory,changed,replacement,remember,now):
         entity=stack.entity
         inventory.next_uid=max(inventory.next_uid,stack.item.uid+1)
         del self.stacks[entity]
-        replacement=[self.add(previous,stack.position,magazine).spawn()] if previous is not None else []
+        spawned=self.release(replacement,inventory) if replacement else []
         if remember:
             if len(self.recent_pickups)>=MAX_GROUND_STACKS:
                 del self.recent_pickups[next(iter(self.recent_pickups))]
@@ -224,7 +256,7 @@ class OfflineGroundLoot:
         notice=struct.pack('>IIBII',entity,slot,stack.item.kind if is_weapon(stack.item) else 3,stack.item.template,stack.item.count)
         if is_weapon(stack.item):
             notice+=bytes(4)  # Original kind 1/2 union has three DWORDs.
-        return [inventory.delta(changed),(0x82b,struct.pack('>Q',entity)),*replacement,(0x3b64,notice)]
+        return [inventory.delta(changed),(0x82b,struct.pack('>Q',entity)),*spawned,(0x3b64,notice)]
 
     def drop(self,body,inventory,actor_uid,player_position,can_interact,magazine=0):
         if len(body) not in (15,23):
@@ -238,16 +270,17 @@ class OfflineGroundLoot:
             quantity=item.count
         if (command!=2 or current!=1 or not can_interact or not inventory.valid_slot(key)
                 or owner not in (0,actor_uid) or item is None or not self.supported(item)
-                or not 0<quantity<=item.count or len(self.stacks)>=MAX_GROUND_STACKS
-                or self.next_entity>=2**32 or inventory.next_uid>=2**64-1):
+                or not 0<quantity<=item.count or quantity<item.count and inventory.next_uid>=2**64-1):
             return [inventory.reply(2,1)]
         # The owning gameplay session commits inventory and world together
         # before sending any acknowledgement when world persistence is used.
         dropped=item if quantity==item.count else replace(item,count=quantity,uid=inventory.next_uid)
-        stack=self.add(dropped,tuple(player_position),magazine if is_weapon(item) else 0)
+        entries=self.release_plan(dropped,tuple(player_position),magazine if is_weapon(item) else 0,inventory.next_uid)
+        if entries is None:
+            return [inventory.delta([key]),inventory.reply(2,1)]
+        spawned=self.release(entries,inventory)
         if quantity==item.count:
             del inventory.items[key]
         else:
-            inventory.next_uid+=1
             inventory.items[key]=replace(item,count=item.count-quantity)
-        return [stack.spawn(),inventory.delta([key]),inventory.reply(2,template=item.template)]
+        return [*spawned,inventory.delta([key]),inventory.reply(2,template=item.template)]

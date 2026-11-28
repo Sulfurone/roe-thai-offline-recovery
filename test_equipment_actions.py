@@ -9,6 +9,7 @@ from offline_items import EXTRA_ITEMS
 from offline_ground_loot import OfflineGroundLoot
 from offline_population import WorldPopulation
 from offline_world_state import snapshot,restore
+from test_ground_loot import drop,request
 from control_actions import ControlSession
 from test_control_panel import ready_game
 from test_population import Surface
@@ -78,23 +79,56 @@ class EquipmentActionsTests(unittest.TestCase):
         self.assertEqual(iv.items[2,1],part)
         self.assertEqual(iv.items[1,1].parts,())
 
-    def test_installed_part_survives_world_save_gun_drop_pickup_and_detach(self):
+    def test_dropped_gun_and_scope_save_and_pick_up_separately(self):
         game=ready_game()
         game.inventory=self.inventory()
         game.ground_loot.stacks.clear()  # this test supplies its own item allocator
         gun=game.inventory.items[1,1]
         part=game.inventory.items[2,1]
         game.handle(0x3e80,part_request(part.uid,2,1,gun.uid,3,2))
-        game.handle(0x3e80,struct.pack('>BBHHQB',2,1,1,0,0,1))
-        stack=list(game.ground_loot.stacks.values())[-1]
+        replies=game.handle(0x3e80,drop(0,container=1,slot=1))
+        self.assertEqual([mid for mid,_ in replies],[0x821,0x821,0x3e82,0x3e81])
         iv,world,mag,slot=restore(snapshot(game.inventory,game.ground_loot,game.magazine,game.selected_slot))
-        self.assertEqual(dict(world.stacks[stack.entity].item.parts)[2],part)
+        weapon,optic=world.stacks.values()
+        self.assertEqual((weapon.item,weapon.magazine,optic.item),(gun,30,part))
+        self.assertNotEqual(weapon.position,optic.position)
         game.inventory,game.ground_loot=iv,world
         world.announced=True
-        game.handle(0x3b63,struct.pack('>IIQBHB3iB',stack.entity,0,0,1,1,0,*stack.position,0))
-        self.assertEqual(dict(game.inventory.items[1,1].parts)[2],part)
-        game.handle(0x3e80,part_request(gun.uid,3,2,0,2,1))
+        game.handle(0x3b63,request(weapon.entity,container=1,destination=1,automatic=0))
+        self.assertEqual(game.inventory.items[1,1],gun)
+        game.handle(0x3b63,request(optic.entity,container=2,destination=1,automatic=0))
         self.assertEqual(game.inventory.items[2,1],part)
+
+    def test_replacing_gun_releases_scope_and_overflow_only_if_all_items_fit(self):
+        game=ready_game()
+        game.inventory=self.inventory()
+        iv=game.inventory
+        world=game.ground_loot
+        world.stacks.clear()
+        gun=iv.items[1,1]
+        scope=iv.items[2,1]
+        extension=Item(4,40403,iv.next_uid,1)
+        iv.next_uid+=1
+        iv.items[2,3]=extension
+        game.handle(0x3e80,part_request(scope.uid,2,1,gun.uid,3,2))
+        game.handle(0x3e80,part_request(extension.uid,2,3,gun.uid,3,3))
+        iv.weapon_magazines[gun.uid]=40
+        incoming=world.add(Item(1,10202,iv.next_uid,1),game.player_position,17)
+        iv.next_uid+=1
+        before=snapshot(iv,world,40,1)
+        ammo_uid=iv.next_uid
+        pickup=request(incoming.entity,container=1,destination=1,automatic=0)
+        with patch('offline_ground_loot.MAX_GROUND_STACKS',3):
+            self.assertEqual([mid for mid,_ in game.handle(0x3b63,pickup)],[0x3b66])
+            self.assertFalse(any(mid==0x821 for mid,_ in game.handle(0x3e80,drop(0,container=1,slot=1))))
+            self.assertEqual(snapshot(iv,world,40,1),before)
+        replies=game.handle(0x3b63,pickup)
+        self.assertEqual([mid for mid,_ in replies],[0x3e82,0x82b]+[0x821]*4+[0x3b64])
+        bare,optic,magazine,ammo=world.stacks.values()
+        self.assertEqual((bare.item,bare.magazine,optic.item,magazine.item),(gun,30,scope,extension))
+        self.assertEqual(ammo.item,Item(3,30001,ammo_uid,10))
+        self.assertEqual(len({s.position for s in world.stacks.values()}),4)
+        self.assertEqual((iv.items[1,1],game.magazine),(incoming.item,17))
 
     def test_nested_part_duplicate_identity_and_incompatible_profile_rejected(self):
         iv=self.inventory()

@@ -47,7 +47,8 @@ class ZoneDamage:
                 self.events.append(dict(uid=g.actor_uid,damage=amount,current=g.vitals.current))
         if self.bots is not None:
             for uid,actor in self.bots.actors.items():
-                if self.bots.vitals[uid].current and outside(actor['position']):
+                if (not actor.get('airborne') and self.bots.vitals[uid].current
+                        and outside(actor['position'])):
                     before=self.bots.vitals[uid].current
                     replies.extend(self.bots.damage(uid,amount_per_tick,weapon=0))
                     self.events.append(dict(uid=uid,damage=before-self.bots.vitals[uid].current,

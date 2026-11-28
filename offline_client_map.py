@@ -15,6 +15,38 @@ import xml.etree.ElementTree as ET
 HEIGHT_SCALE = 120000 / 65535
 HOUSE_MODEL = re.compile(r'(?:MJ_[123]FLOOR_\d+(?:_\d+)?[A-Z]?|(?:DK|MJ|FM|RM)_BUILDING_\d+[A-Z]?)_COLLISION.XML', re.I)
 
+# Approximate playable ground around landmarks on the Thai Europa map.
+# Coordinates are metres. Large landmarks have several overlapping yards.
+LANDMARK_YARDS = {
+    'cathedral': ((3510, 2200, 120),),
+    'ocean_park': ((1270, 2500, 140), (1329, 2693, 180), (1440, 2740, 120)),
+    'shipyard': ((2485, 3405, 125), (2500, 3540, 110)),
+    'factory': ((391, 1020, 185), (390, 1130, 110), (2515, 1195, 125)),
+    'docks': ((2760, 2950, 150), (2860, 3045, 150), (2920, 3145, 105)),
+    'observatory': ((1554, 1083, 92),),
+    'maze_ruins': ((1060, 2865, 125), (3060, 1435, 105), (3270, 1430, 100)),
+}
+
+# Thai Europa first-floor anchors in centimetres. Sampled against the scene
+# transforms and collision shapes around each landmark, including both item
+# offsets. Z is 10 cm above the supported floor.
+LANDMARK_FLOOR_SPOTS = (
+    # CH_cathedral_001_001, entity 36857
+    (350739, 218572, 28100), (346619, 220923, 28103), (355445, 219163, 28103),
+    (351472, 222250, 28103), (353042, 219897, 28100), (349217, 221169, 28100),
+    (348777, 218963, 28100), (352406, 217985, 28100), (353090, 221417, 28100),
+    (348286, 220335, 28100), (350345, 221710, 28100), (353582, 218770, 28100),
+    # OB_hall_001a/001b, entities 10748 and 10990
+    (155396, 108371, 41937), (156396, 105871, 41934), (156396, 110621, 41931),
+    (154396, 106371, 41937), (154396, 110121, 41937), (156396, 107371, 41937),
+    # OB_observatory_001a/001d around Y 1042 m
+    (155188, 105006, 41937), (156688, 103006, 41933), (154438, 102756, 41931),
+    (156688, 104756, 41936), (155438, 103256, 41936),
+    # OB_observatory_001a/001d around Y 1123 m
+    (154701, 112396, 41936), (156701, 111896, 41936), (155951, 113646, 41936),
+    (155451, 110896, 41937), (154951, 113396, 41936),
+)
+
 
 class ClientHeightfield:
     def __init__(self, tiles, side=8):
@@ -60,6 +92,10 @@ def read_scene(path, suffix):
 
 
 class ThaiClientMap:
+    # Landings recorded on this map include playable quays around 6487–6493 cm.
+    zone_landing_min_height = 6480
+    landmark_floor_spots = LANDMARK_FLOOR_SPOTS
+
     def __init__(self, heightfield, road, houses, doors):
         self.heightfield, self.road = heightfield, road
         self.houses, self.doors = houses, doors
@@ -132,11 +168,57 @@ class ThaiClientMap:
             return False
         return self.road[(int(y)//200*2048+int(x)//200)*4+3] >= 128
 
-    def clear_ground(self, x, y):
+    def clear_ground(self, x, y, minimum=6500):
         heights = [self.height_at(x+dx,y+dy) for dx,dy in ((0,0),(200,0),(-200,0),(0,200),(0,-200))]
-        if any(v is None or not math.isfinite(v) or v < 6500 for v in heights):
+        if any(v is None or not math.isfinite(v) or v < minimum for v in heights):
             return None
         return heights[0] if max(heights)-min(heights) <= 160 else None
+
+    def landmark_yards(self, position):
+        x,y = position[0]/100,position[1]/100
+        return tuple(yard for yards in LANDMARK_YARDS.values() for yard in yards
+                     if math.hypot(x-yard[0],y-yard[1]) <= yard[2]+45)
+
+    def landmark_loot_spot(self, position, rng, yards, occupied, visibility):
+        x,y = position[:2]
+        for search in range(32):
+            low,high = (450,5500) if search < 20 else (5500,9000)
+            angle,distance = rng.uniform(0,math.tau),rng.uniform(low,high)
+            px,py = round(x+distance*math.cos(angle)),round(y+distance*math.sin(angle))
+            if not any(math.hypot(px/100-a,py/100-b)<=radius for a,b,radius in yards):
+                continue
+            if self.is_road(px,py) or any(math.hypot(px-a,py-b)<650 for a,b in occupied):
+                continue
+            if any(math.hypot(px-h[0],py-h[1])<h[2]+150 for h in self.near_houses(px,py)):
+                continue
+            # The dry, flat quays in this map are at 6493 cm.
+            height = self.clear_ground(px,py,minimum=6490)
+            if height is None:
+                continue
+            if visibility is not None and not visibility.clear((px,py,height+90),(px,py,height+185),75):
+                continue
+            return px,py,round(height)+10
+        return None
+
+    def by_housing(self, x, y):
+        distance = min((math.hypot(x-h[0],y-h[1])-h[2] for h in self.near_houses(x,y)),default=math.inf)
+        return 200 <= distance <= 8500
+
+    def automatic_vehicle_spot(self, position, rng, occupied, cars, separation):
+        origin = position[:2]
+        candidates = sorted(self.roadside(position),key=lambda p: math.dist(origin,p[:2]))
+        viable = []
+        for spot in candidates:
+            distance = math.dist(origin,spot[:2])
+            if distance > 25000:
+                break
+            if (distance >= 2000 and all(math.dist(spot[:2],car)>=separation for car in cars)
+                    and all(math.dist(spot[:2],point)>=600 for point in occupied)
+                    and self.by_housing(*spot[:2])):
+                viable.append(spot)
+                if len(viable) == 24:
+                    break
+        return rng.choice(viable) if viable else None
 
     def roadside(self, position):
         key = int(position[0])//20000, int(position[1])//20000
@@ -190,7 +272,7 @@ class ThaiClientMap:
                             px,py = x+dx*(step+1)*200,y+dy*(step+1)*200
                             if self.is_road(px,py):
                                 break
-                            height = self.clear_ground(px,py)
+                            height = self.clear_ground(px,py,minimum=6490)
                             if height is not None and not any(math.hypot(px-h[0],py-h[1]) < h[2]+200 for h in self.near_houses(px,py)):
                                 candidates.add((px,py,round(height)+100))
                             break

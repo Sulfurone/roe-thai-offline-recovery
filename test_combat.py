@@ -1,9 +1,14 @@
 import struct
 import unittest
 from dataclasses import replace
+from types import SimpleNamespace
 from offline_bots import BotRoster,POSITION_MARKER
 from offline_combat import BotCombat,death_packet,hit_feedback
+from offline_collision import Instance,Model,primitive
+from offline_dynamic_doors import Door,DynamicDoors
 from offline_gameplay import OfflineGameplay
+from offline_glass import GlassState,SceneShotDamage
+from offline_inventory import Item
 from offline_vitals import Vitals
 from offline_visibility import StaticVisibility
 from test_hit_reports import hit_body
@@ -29,6 +34,86 @@ def shoot(game,combat,now=100,flag=0,serial=0,z=6600):
 
 
 class CombatTests(unittest.TestCase):
+    def test_reversed_hip_fire_checks_near_glass_and_door_and_respects_cover(self):
+        for pane,blocked in ((True,False),(False,False),(True,True)):
+            with self.subTest(pane=pane,blocked=blocked):
+                game,bots,combat,uid=fixture()
+                bots.actors[uid]['position']=(330000,271900,6500)
+                target=(326020,271700,6600)
+                parts=((1,1),) if pane else ((9,30),)*4
+                prop=Door(67,Instance('wall.xml',target,(0,0,0),1),(0.,)*3,0,parts)
+                model=Model([primitive('box',extents=(2,45,60),part=None if pane else 2)])
+                geometry=DynamicDoors([prop],SimpleNamespace(get=lambda path:model))
+                game.doors.catalogue={67:prop}
+                glass=GlassState({67:target}) if pane else None
+                scene=StaticVisibility(FlatTerrain(),[(325940,271700,6600,10)] if blocked else [])
+                if pane:
+                    scene.glass=geometry
+                else:
+                    scene.doors=geometry
+                    geometry.health=game.doors.health
+                combat.visibility=scene
+                combat.scene_damage=SceneShotDamage(scene,game.doors,glass)
+                game.accept_self_position((325800,271700,6500),99.98)
+                combat.record_facing(struct.pack('>3f',1,0,0),99.98)
+                fire=struct.pack('>6fIB',325840,271700,6600,324840,271700,6600,7,0)
+                before=game.magazine
+                game.handle(0x11d3,fire)
+                self.assertTrue(combat.record_shot(fire,before,100))
+                self.assertTrue(combat.shot_check['reversed_reference'])
+                self.assertEqual(combat.tick(100.10),[])
+                result=combat.tick(100.25)
+                if blocked:
+                    self.assertEqual(result,[])
+                    continue
+                self.assertEqual([mid for mid,_ in result],[0x6f56])
+                body=result[0][1]
+                if pane:
+                    request=struct.pack('>4I',67,1,30,72)+body[24:]
+                    self.assertEqual(glass.broken,{67})
+                else:
+                    request=struct.pack('>7I',67,4,0,0,30,0,72)+body[36:]
+                    self.assertEqual(game.doors.health[67],(30,30,0,30))
+                self.assertTrue(combat.suppress_duplicate_scene_hit(request,100.27))
+                self.assertFalse(combat.suppress_duplicate_scene_hit(request,100.28))
+
+    def test_due_burst_applies_killing_shot_in_same_combat_tick(self):
+        game,bots,combat,uid=fixture()
+        combat.visibility=StaticVisibility(FlatTerrain(),[])
+        self.assertTrue(shoot(game,combat,100,serial=1))
+        self.assertTrue(shoot(game,combat,100.01,serial=2))
+        self.assertEqual(combat.tick(100.05),[])
+        replies=combat.tick(100.09)
+        self.assertEqual([mid for mid,_ in replies],[0x1069,0x11eb,0x1069,0x11eb,0x533])
+        self.assertEqual([h['shot_serial'] for h in combat.tick_events],[1,2])
+        self.assertEqual(bots.vitals[uid].current,0)
+
+    def test_rifle_scope_ray_can_break_more_than_one_door_part(self):
+        for weapon,optics in ((10201,(40304,40303)),(10204,(40304,40303)),(10207,(None,None))):
+            with self.subTest(weapon=weapon):
+                game,bots,combat,uid=fixture()
+                bots.actors[uid]['position']=(332000,271900,6500)
+                pos=(327900,271700,6500)
+                door=Door(67,Instance('door.xml',pos,(0,0,0),1),(0.,)*3,0,((9,30),)*4)
+                model=Model([primitive('box',(0,0,105),extents=(2,40,31),part=2),
+                             primitive('box',(0,0,176),extents=(2,40,31),part=1)])
+                scene=StaticVisibility(FlatTerrain(),[])
+                scene.doors=DynamicDoors([door],SimpleNamespace(get=lambda _:model))
+                game.doors.catalogue={67:door}
+                scene.doors.health=game.doors.health
+                combat.visibility=scene
+                combat.scene_damage=SceneShotDamage(scene,game.doors,None)
+                for i,optic in enumerate(optics):
+                    scope=((2,Item(4,optic,0x100131,1)),) if optic is not None else ()
+                    game.inventory.items[1,1]=replace(game.inventory.items[1,1],template=weapon,parts=scope)
+                    z=6600+70*i
+                    body=struct.pack('>6fIB',325800,271700,z,335800,271700,z,i,0)
+                    before=game.magazine
+                    game.handle(0x11d3,body)
+                    self.assertTrue(combat.record_shot(body,before,100+i))
+                    self.assertEqual([mid for mid,_ in combat.tick(100+i+.31)],[0x6f56])
+                self.assertEqual(game.doors.health[67],(30,0,0,30))
+
     def test_sniper_headshot_kills_full_health_with_native_and_fallback_hits(self):
         for weapon,height,crouched,native,kills in (
                 (10102,160,False,True,True), (10102,160,False,False,True),
@@ -94,8 +179,8 @@ class CombatTests(unittest.TestCase):
         # At 140 m the 350 m/s round falls ~79 cm. The straight ray
         # passes above the model and its current position is 1 m off line.
         self.assertTrue(shoot(game,combat,serial=3,z=6720))
-        self.assertEqual(combat.tick(100.5),[])
-        self.assertEqual([mid for mid,_ in combat.tick(100.7)],[0x1069,0x11eb])
+        self.assertEqual(combat.tick(100.45),[])
+        self.assertEqual([mid for mid,_ in combat.tick(100.49)],[0x1069,0x11eb])
         self.assertAlmostEqual(combat.last_event['distance_m'],140,delta=1)
         self.assertTrue(shoot(game,combat,101,serial=4,z=6720))
         self.assertEqual(combat.tick(102),[])
@@ -108,7 +193,7 @@ class CombatTests(unittest.TestCase):
             bots.actors[uid]['position']=target
             combat.visibility=StaticVisibility(FlatTerrain(),[])
             self.assertTrue(shoot(game,combat,serial=12))
-            self.assertEqual(combat.tick(100.24),[])
+            self.assertEqual(combat.tick(100.05),[])
             replies=combat.tick(101)
             self.assertEqual([mid for mid,_ in replies],[0x1069,0x11eb])
             self.assertEqual(combat.last_event['source'],'local_ray')
@@ -134,7 +219,7 @@ class CombatTests(unittest.TestCase):
                 game.handle(0x11d3,fire)
                 self.assertTrue(combat.record_shot(fire,before,100))
                 self.assertEqual(combat.shot_check['reversed_reference'],situation in ('clear','blocked'))
-                self.assertEqual(combat.tick(100.24),[])
+                self.assertEqual(combat.tick(100.05),[])
                 replies=combat.tick(100.4)
                 self.assertEqual([mid for mid,_ in replies],[0x1069,0x11eb] if situation=='clear' else [])
 

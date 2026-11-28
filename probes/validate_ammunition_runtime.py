@@ -275,6 +275,7 @@ for old,new in ((20,19),(19,19),(19,30)):
     event_checks.append(dict(old=old,new=new,events=list(events)))
 
 from offline_gameplay import OfflineGameplay
+from unittest.mock import patch
 shot_game=OfflineGameplay(inventory_enabled=True,magazine=3,reserve=0)
 native_finite_flag=bytes(c.uc.mem_read(0x2ef1418,1))[0]
 if native_finite_flag!=0:raise ValueError('Captured client has the unlimited-ammunition flag enabled')
@@ -292,8 +293,35 @@ for remaining in (2,1,0,0):
         raise ValueError('Original shot delta/empty-gun gate differs')
     shot_checks.append(dict(remaining=remaining,can_fire=bool(allowed),events=list(events)))
 
+reload_game=OfflineGameplay(inventory_enabled=True,reload_original=True)
+reload_game.actor_ready=True
+reload_game.inventory.items={
+    (1,1):Item(1,10205,0x100101,1),
+    (2,1):Item(3,30002,0x100102,90),
+}
+reload_checks=[]
+for old in (0,19):
+    reload_game.set_weapon_magazine((1,1),old)
+    decode_item(reload_game.inventory.items[1,1],old)
+    c.invoke(0xf61ec0,inv,[1,c.OBJECT])
+    with patch('time.monotonic',return_value=100):
+        started=reload_game.handle(0x49c,struct.pack('>I',1))
+    if started!=[(0x49d,struct.pack('>II',1,0))] or reload_game.finish_reload(102.24):
+        raise ValueError('Groza reload did not wait for its original timing')
+    replies=reload_game.finish_reload(102.25)
+    if [mid for mid,_ in replies]!=[0x3e82,0x3e82]:
+        raise ValueError('Groza reload did not complete through the inventory delta')
+    result=c.decode_server(*replies[0])
+    if result['code'] or result['consumed']!=result['bytes']:raise ValueError(result)
+    c.uc.mem_write(c.OBJECT,bytes(c.uc.mem_read(c.ROOT_OBJECT+14,0x142)))
+    events.clear()
+    c.invoke(0xf61ec0,inv,[1,c.OBJECT])
+    if c.read32(gun+0x60)!=30 or events:
+        raise ValueError('Original Groza gun row did not update silently')
+    reload_checks.append(dict(template=10205,before=old,after=30,events=list(events)))
+
 report=dict(passed=True,gun_templates=gun_checks,quantities=quantity_checks,events=event_checks,
-    shot_updates=shot_checks,
+    shot_updates=shot_checks,groza_reloads=reload_checks,
     captured_unlimited_flag=native_finite_flag,
     bound_parts=bound_part_checks,
     extended_magazines=extended_checks,

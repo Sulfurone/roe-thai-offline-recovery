@@ -96,7 +96,8 @@ class ControlSession:
                                    seated=car.seated) for uid, car in self.vehicles.items()],
                     peers=[dict(name=BotRoster.name_for(uid),position=list(actor['position']),
                                 hp=self.bot_ai.bots.vitals[uid].current if self.bot_ai else None,
-                                phase=self.bot_ai.brains[uid].phase if self.bot_ai and uid in self.bot_ai.brains else 'preparing')
+                                phase='descending' if actor.get('airborne') else
+                                self.bot_ai.brains[uid].phase if self.bot_ai and uid in self.bot_ai.brains else 'preparing')
                            for uid,actor in peers[:4]])
 
     def execute(self, command):

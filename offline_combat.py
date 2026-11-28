@@ -37,6 +37,8 @@ class Shot:
     weapon: int
     serial: int
     fallback: tuple | None = None
+    scene: tuple | None = None
+    scene_applied: bool = False
 
 
 class BotCombat:
@@ -44,7 +46,8 @@ class BotCombat:
     MAX_RANGE=100000  # centimetres; the 11D3 aim point encodes direction
     SHOTGUN_RANGE=30000
     PELLET_SLOPE=math.tan(math.radians(3))
-    REPORT_GRACE=.25
+    REPORT_GRACE=.065
+    SCENE_GRACE=.18
     GRAVITY=981.  # local ballistic approximation, centimetres per second squared
     POSITION_WINDOW=.25
     FACING_WINDOW=.75
@@ -57,9 +60,11 @@ class BotCombat:
         self.shots=deque(maxlen=64)
         self.seen={}
         self.last_event=None
+        self.tick_events=[]
         self.recent_positions={}
         self.shot_check=None
         self.facing=None
+        self.scene_damage=None
 
     def record_facing(self,body,now=None):
         """Remember the client's original 0x002F horizontal facing vector."""
@@ -170,20 +175,55 @@ class BotCombat:
         if self.visibility is not None:
             fallback_aim=self.fallback_aim(shot)
             shot.fallback,reason=self.ray_hit(shot,now,fallback_aim)
+            if self.scene_damage is not None:
+                shot.scene=self.scene_damage.trace(origin,fallback_aim,MUZZLE_VELOCITIES[shot.weapon],
+                    self.GRAVITY,self.SHOTGUN_RANGE if self.is_shotgun(shot) else self.MAX_RANGE)
+                if shot.scene is not None and shot.fallback is not None:
+                    if shot.scene[-1] < shot.fallback[3]:shot.fallback=None
+                    else:shot.scene=None
             self.shot_check=dict(shot_serial=serial,weapon=item.template,result=reason,
                                  reversed_reference=fallback_aim!=shot.aim,
                                  distance_m=round(shot.fallback[3]/100,2) if shot.fallback else None)
         self.shots.append(shot)
         return True
 
+    def suppress_duplicate_scene_hit(self,body,now=None):
+        now=time.monotonic() if now is None else now
+        if len(body) not in (88,96,100,108) or self.scene_damage is None:return False
+        entity,count=struct.unpack_from('>2I',body)
+        size_offset=8+count*4
+        if count not in (1,4) or len(body)-(size_offset+4) not in (72,80):return False
+        if struct.unpack_from('>I',body,size_offset)[0]!=72:return False
+        actor,part,*impact=struct.unpack_from('<QI3f',body,size_offset+4)
+        if actor!=self.game.actor_uid or part>=count or not all(map(math.isfinite,impact)):return False
+        values=struct.unpack_from(f'>{count}I',body,8)
+        if not 0<values[part]<=1000000 or sum(values)!=values[part]:return False
+        for shot in self.shots:
+            if (shot.scene is not None and 0<=now-shot.time<=1 and shot.scene[:2]==(entity,part)
+                    and math.dist(shot.scene[2],impact)<=80):
+                shot.scene=None
+                return shot.scene_applied
+        return False
+
     def tick(self,now=None):
         """Give the native report priority, then resolve only confirmed rays."""
         now=time.monotonic() if now is None else now
         self.last_event=None
+        self.tick_events=[]
         if self.visibility is not None:self.record_positions(now)
         self.shots=deque((s for s in self.shots if 0<=now-s.time<=self.WINDOW),maxlen=64)
         if not self.game.vitals.current or self.game.seated:return []
-        for shot in self.shots:
+        replies=[]
+        for shot in tuple(self.shots):
+            if (shot.scene is not None and not shot.scene_applied
+                    and now-shot.time>=self.SCENE_GRACE+shot.scene[-1]/MUZZLE_VELOCITIES[shot.weapon]):
+                props=self.scene_damage.apply(shot,self.game.actor_uid)
+                if props:
+                    shot.scene_applied=True
+                    replies.extend(props)
+                    self.tick_events.append(dict(source='scene_ray',entity=shot.scene[0],part=shot.scene[1],
+                                                 weapon=shot.weapon,shot_serial=shot.serial))
+                else:shot.scene=None
             if shot.fallback is None:continue
             uid,foot,impact,distance,activation=shot.fallback
             if now-shot.time<self.REPORT_GRACE+distance/MUZZLE_VELOCITIES[shot.weapon]:continue
@@ -191,8 +231,13 @@ class BotCombat:
             actor=self.bots.actors.get(uid)
             if (actor is None or not self.bots.visible(uid) or not self.bots.vitals[uid].current
                     or actor.get('activation',0)!=activation):continue
-            return self.apply_hit(shot,uid,foot,impact,2,source='local_ray')
-        return []
+            replies.extend(self.apply_hit(shot,uid,foot,impact,2,source='local_ray'))
+            self.tick_events.append(self.last_event)
+        return replies
+
+    def has_pending_shot(self):
+        return any(shot.fallback is not None or shot.scene is not None and not shot.scene_applied
+                   for shot in self.shots)
 
     def handle(self,body,now=None):
         now=time.monotonic() if now is None else now

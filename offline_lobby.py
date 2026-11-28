@@ -24,6 +24,8 @@ if (_catalog['version'] != 1 or len(POSITIONS) != 770
                for template, slot in POSITIONS.items())):
     raise ValueError('Unknown Thai wardrobe catalogue')
 CRATES = frozenset((2010000, 2010001))
+MATCH_CANCELLED = (0x6e2c, bytes(4))
+SOLO_UNREADY = (0x7038, bytes(8))
 
 
 def lobby_item_wire(item):
@@ -163,6 +165,7 @@ class NativeLobby:
         self.inventory = LobbyInventory()
         self.inventory_sent = False
         self.start_requested = False
+        self.return_pending = False
         self.in_team = True
         self.member_count = struct.unpack_from('>I', team_body, 28)[0]
         if self.state_file and self.state_file.exists():
@@ -209,6 +212,11 @@ class NativeLobby:
         temporary.write_text(json.dumps(state, indent=2), encoding='utf8')
         temporary.replace(self.state_file)
 
+    def return_to_lobby(self):
+        self.start_requested = False
+        self.inventory_sent = False
+        self.return_pending = True
+
     def request_start(self, message, body):
         if self.start_requested or message not in (0x6e29, 0x7037) or len(body) != 4:
             return None
@@ -227,6 +235,14 @@ class NativeLobby:
         """Return None for unrelated game traffic, a list for consumed requests."""
         if message == 0x702f and len(body) == 1:
             replies = [(0x7030, self.team_body())]
+            if self.return_pending:
+                # A fresh team snapshot does not clear the native match UI.
+                # Cancel success clears its timer, then Ready(0) resets the
+                # player's local team-member state.
+                replies.append(MATCH_CANCELLED)
+                if self.member_count == 1:
+                    replies.append(SOLO_UNREADY)
+                self.return_pending = False
             if not self.inventory_sent:
                 replies.extend(self.inventory.snapshot())
                 self.inventory_sent = True

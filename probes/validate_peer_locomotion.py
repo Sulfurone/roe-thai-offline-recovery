@@ -11,7 +11,7 @@ from unicorn.x86_const import UC_X86_REG_EAX, UC_X86_REG_EIP, UC_X86_REG_ESP
 sys.path.insert(0,str(ROOT))
 from offline_bots import PEER_TICK_MS,peer_clock,peer_locomotion,peer_motion
 from offline_bot_ai import BotAI
-from offline_peer_messages import peer_facing
+from offline_peer_messages import peer_facing,peer_parachute_open
 
 
 def main():
@@ -177,10 +177,87 @@ def main():
                     raise ValueError('The native movement mode differs from the selected pace')
                 frames+=1
         steady_frames[speed]=frames-startup_frames
+
+    # The original peer trajectory maps freefall, parachute and stand through
+    # the same animation-state queue. Separately verify the native open cue.
+    put(actor_vtable+0x17c,0x1130630)
+    uc.hook_add(UC_HOOK_CODE,dependency,begin=0x1130630,end=0x1130630)
+    stance_actions=actions.copy()
+    actions.clear()
+    for sequence, (wire_action, start_z, end_z) in enumerate(((4, 75000, 74040),
+            (29, 18000, 17820), (1, 6505, 6505)), 500):
+        previous_nodes=len(allocated)
+        deliver(0x1278350,*peer_locomotion(uid,(100000,200000,start_z),(100000,200000,end_z),
+            sequence,5*(start_z-end_z),0,sequence,sequence+4,action=wire_action,airborne=True))
+        node=allocated[-1]+8
+        actual_z=struct.unpack('<f',uc.mem_read(node+8,4))[0]
+        if actual_z!=end_z:
+            raise ValueError(f'Wrong vertical waypoint: {actual_z}')
+        queued_action=struct.unpack('<f',uc.mem_read(allocated[previous_nodes]+8+0x74,4))[0]
+        if queued_action!=wire_action:
+            raise ValueError(f'Wrong queued descent action: {queued_action}')
+        codec.invoke(0x12ce930,motion,[int(queued_action)])
+    if actions!=[4,5,0]:
+        raise ValueError(f'Original freefall, parachute and land states differ: {actions}')
+    descent_states=actions.copy()
+
+    def replay_descent_actions(*, endpoint):
+        codec.invoke(0x13353c0,timeline,[])
+        put(timeline,motion)
+        uc.mem_write(clock,bytes(0x98))
+        sync_clock(800)
+        actions.clear()
+        previous_tick=800
+        previous=(100000,200000,20000)
+        for frame in range(210):
+            if frame%12==0 and frame<180:
+                tick=800+frame//3+1
+                point=(100000+frame,200000,20000-frame*50)
+                action={0:4,60:29,120:1}.get(frame,0)
+                first_tick=previous_tick+1 if endpoint else previous_tick
+                tick=max(tick,first_tick+1)
+                deliver(0x1278350,*peer_locomotion(uid,previous,point,801+frame,900,0,
+                    first_tick,tick,action=0 if endpoint else action,
+                    end_action=action if endpoint else 0,airborne=True))
+                previous_tick,previous=tick,point
+            codec.invoke(0xd54ef0,clock,[frame_time])
+            codec.invoke(0x13358d0,timeline,[])
+            codec.invoke(0x1335e40,timeline,[frame_time])
+        return actions.copy()
+
+    old_descent=replay_descent_actions(endpoint=False)
+    played_descent=replay_descent_actions(endpoint=True)
+    if played_descent!=[4,5,0]:
+        raise ValueError(f'Original timeline did not play all descent transitions: {played_descent}; old={old_descent}')
+
+    open_properties=[]
+    property_sink=0x10bff000
+    uc.mem_write(property_sink,b'\xc2\x04\x00')
+    codec.external_hooks.add(property_sink)
+    put(model_vtable+0x1e0,property_sink)
+
+    def open_property(uc,*_):
+        open_properties.append(codec.read32(uc.reg_read(UC_X86_REG_ESP)+4))
+
+    uc.hook_add(UC_HOOK_CODE,open_property,begin=property_sink,end=property_sink)
+    expected_open=codec.read32(0x2ef0420+0x1b*4)
+    put(actor+0x104,0)
+    deliver(0x1279fe0,*peer_parachute_open(uid))
+    if open_properties:
+        raise ValueError('An unloaded peer incorrectly received the model cue')
+    put(actor+0x104,model)
+    deliver(0x1279fe0,*peer_parachute_open(uid))
+    if not expected_open or open_properties!=[expected_open]:
+        raise ValueError(f'Original remote parachute cue differs: {open_properties}')
+    put(actor+0x2f8,0x403)
+    deliver(0x1279fe0,*peer_parachute_open(uid))
+    if open_properties!=[expected_open]:
+        raise ValueError('Open cue incorrectly touched the local model')
     report=dict(passed=True,waypoints=points,facing=facing,stationary_aim_facing=turned[0],walking_parameters=walking_parameters,
                 idle_parameters=idle_parameters,steady_walking_frames=steady_frames[BotAI.WALK_SPEED],
                 steady_running_frames=steady_frames[BotAI.RUN_SPEED],running_speed=BotAI.RUN_SPEED,
-                tick_ms=PEER_TICK_MS,stance_actions=actions,
+                tick_ms=PEER_TICK_MS,stance_actions=stance_actions,descent_states=descent_states,remote_parachute_cue=True,
+                timeline_old_descent=old_descent,timeline_descent=played_descent,
                 position_only_queue_reset=True,
                 limitation='Synthetic peer lookup, timeline, allocator, property cache and model interface; no live renderer')
     (ROOT/'private/typed-gameplay/peer-locomotion-validation.json').write_text(

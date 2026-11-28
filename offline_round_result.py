@@ -43,7 +43,7 @@ class LocalRoundResult:
             return True
         return False
 
-    def native_messages(self, room_uid, name, *, killer_uid=0, killer_name=b''):
+    def native_messages(self, room_uid, name, *, kills=0, killer_uid=0, killer_name=b''):
         if self.state not in ('won', 'lost'):
             return []
         # SET_MATCH_ID initializes the same client field that OUTCOME checks.
@@ -57,7 +57,7 @@ class LocalRoundResult:
         # The offline roster has one human with no allies in either mode.
         outcome = (struct.pack('>QQI', room_uid, self.game.actor_uid, len(name)) + name
                    + struct.pack('>6I2Q4IB', self.placement, self.size,
-                                 self.placement, self.size, 0, 0, 0, 0,
+                                 self.placement, self.size, kills, 0, 0, 0,
                                  0, 0, 0, self.survival_seconds, 0))
         replies.append((0x0d62, outcome))
         return replies

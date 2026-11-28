@@ -33,6 +33,9 @@ from tpdu import decrypt, encrypt, frame, read_frame
 
 
 class IngameSessionTests(unittest.TestCase):
+    def test_launcher_controls_use_the_mailbox_and_start_only_the_match_hud(self):
+        self.run_session('--launcher-control')
+
     def test_local_survivor_status_tracks_bot_death_over_encrypted_connection(self):
         self.run_session('--ingame-overlay',population=True,vitals=True,combat=True,survivors=True)
     def test_opt_in_local_circle_wait_shrink_and_final_state_over_encrypted_connection(self):
@@ -156,6 +159,9 @@ class IngameSessionTests(unittest.TestCase):
                 ready.write_bytes(struct.pack('>II',1,0))
                 argv.extend(['--world-native-result','--native-lobby','--team-body-file',str(team),
                              '--room-start-file',str(room),'--ready-body-file',str(ready)])
+                if not ai:
+                    argv.extend(['--push-after-map-load', f'0x6666:{ready}',
+                                 '--push-after-team', f'0x6667:{ready}'])
             if population:
                 terrain = root / 'surface.repx'
                 terrain.write_text('<root><PxHeightField><NbRows>2</NbRows><NbColumns>2</NbColumns>'
@@ -192,7 +198,10 @@ class IngameSessionTests(unittest.TestCase):
                         '<mSwitcherStatus mType="EStatus_REVERSIBLE" mSwitcherType="ESwitcher_DOOR" mStatus="0">'
                         '<mDoorRelativeZRotation ArrayCount="3"><mDoorRelativeZRotation v="0"/>'
                         '<mDoorRelativeZRotation v="-1.68"/><mDoorRelativeZRotation v="1.68"/>'
-                        '</mDoorRelativeZRotation></mSwitcherStatus></mTable></r>')
+                        '</mDoorRelativeZRotation></mSwitcherStatus>'
+                        '<mDestructStatus mType="EStatus_IRREVERSIBLE"><mPartStatus ArrayCount="4">'
+                        + '<mPartStatus mDamageThreshold="9" mPartStatus="30"/>'*4 +
+                        '</mPartStatus></mDestructStatus></mTable></r>')
                     door_path='Data/Scene/general/building/Own_door_collision.xml'
                     (archive/'Own_door.sfc').write_bytes(sfc(collision_xml(),sfc_path_key(door_path)))
             if interface == '--ingame-overlay':
@@ -352,6 +361,10 @@ class IngameSessionTests(unittest.TestCase):
                         send(0x7037, struct.pack('>I',1))
                         self.assertEqual(receive(), (0x7038,ready.read_bytes()))
                     send(0x0dcd, bytes(4))
+                    if native_result and not ai:
+                        self.assertEqual(receive(), (0x6667, ready.read_bytes()))
+                        send(0x0dcd, bytes(4))
+                        self.assertEqual(receive(), (0x6666,ready.read_bytes()))
                     if aircraft:
                         send(0x0dcd, bytes(4))
                         spawn_id, spawn_body = receive()
@@ -400,10 +413,18 @@ class IngameSessionTests(unittest.TestCase):
                             ray=((0,-150,7000),(0,150,7000))
                             self.assertFalse(geometry.blocks(*ray))
                             send(0x6f57,struct.pack('>II',67,1))
-                            self.assertEqual(receive(),(0x6f55,struct.pack('>5I',67,1,1,0,0)))
+                            self.assertEqual(receive(),(0x6f55,struct.pack('>8I',67,1,4,30,30,30,30,0)))
                             self.assertTrue(geometry.blocks(*ray))
-                            send(0x6f57,struct.pack('>II',67,0))
-                            self.assertEqual(receive(),(0x6f55,struct.pack('>5I',67,0,1,0,0)))
+                            for part in range(4):
+                                damages=[0]*4
+                                damages[part]=30
+                                context=struct.pack('<QI3f',256,part,0,0,7000)+bytes(48)
+                                send(0x6f59,struct.pack('>7I',67,4,*damages,72)+context)
+                                health=[0]*(part+1)+[30]*(3-part)
+                                self.assertEqual(receive(),(0x6f56,struct.pack('>9I',1,67,1,4,*health,72)+context))
+                                if part==0:
+                                    send(0x6f57,struct.pack('>II',67,1))
+                                    self.assertEqual(receive(),(0x6f55,struct.pack('>8I',67,1,4,*health,0)))
                             self.assertFalse(geometry.blocks(*ray))
                         send(0x6f57, struct.pack('>II', 17415, 1))
                         self.assertEqual(receive(), (0x6f55, struct.pack('>5I', 17415, 1, 1, 0, 0)))
@@ -488,7 +509,7 @@ class IngameSessionTests(unittest.TestCase):
                             self.assertEqual(receive_raw(),(0x3e81,struct.pack('>BIIB',6,0,40403,1)))
                             send(0x49c,struct.pack('>I',1))
                             self.assertEqual(receive_raw(),(0x49d,struct.pack('>II',1,0)))
-                            self.assertEqual(receive_raw(),(0x4a0,struct.pack('>QII',256,1,40)))
+                            self.assertEqual(receive_raw(),g.inventory.delta([(1,1)]))
                             self.assertEqual(receive_raw()[0],0x3e82)
                             self.assertEqual((g.magazine,g.inventory.reserve_for(30001)),(40,110))
                             send(0x3e80,struct.pack('>BQBHQBHHB',6,gun.uid,3,3,0,2,3,1,1))
@@ -508,7 +529,7 @@ class IngameSessionTests(unittest.TestCase):
                         client.settimeout(.1)
                         with self.assertRaises(socket.timeout):read_frame(client)
                         client.settimeout(4)
-                        self.assertEqual(receive_raw()[0],0x4a0)
+                        self.assertEqual(receive_raw()[0],0x3e82 if original_reload else 0x4a0)
                         self.assertEqual(receive_raw()[0],0x3e82)
                         self.assertEqual((games[0].magazine,games[0].inventory.reserve_for(30001)),(30,119))
                         send(0x11d3,shot);send(0x49c,struct.pack('>I',1))
@@ -638,7 +659,7 @@ class IngameSessionTests(unittest.TestCase):
                             self.assertEqual(receive_raw(),(0xd77,struct.pack('>IQ',0,17)+bytes(28)))
                             result_id,result_body=receive_raw()
                             self.assertEqual(result_id,0xd62)
-                            self.assertEqual(struct.unpack_from('>4I',result_body,25),(1,2,1,2))
+                            self.assertEqual(struct.unpack_from('>5I',result_body,25),(1,2,1,2,1))
                         if survivors:
                             # The next request drains the asynchronous HUD update
                             # after the death broadcast, on the same AES stream.
@@ -736,6 +757,33 @@ class IngameSessionTests(unittest.TestCase):
                         if zone_damage:
                             values=[struct.unpack('>QBBBII',body)[-2] for body in life_packets if struct.unpack_from('>Q',body)[0]==256]
                             self.assertTrue(any(hp<1000 for hp in values),values)
+                    if native_result and not ai:
+                        # The real client queries its team after closing the result screen.
+                        send(0x702f, b'\0')
+                        self.assertEqual(receive()[0], 0x7030)
+                        self.assertEqual(receive(), (0x6e2c, bytes(4)))
+                        self.assertEqual(receive(), (0x7038, bytes(8)))
+                        self.assertEqual(receive()[0], 0x5fb)
+                        for _ in range(4):
+                            self.assertEqual(receive()[0], 0x3e82)
+                        self.assertEqual(len(games), 2)
+                        self.assertIsNot(games[0].inventory, games[1].inventory)
+                        self.assertFalse(games[1].actor_ready)
+                        self.assertEqual(games[1].vitals.current, 1000)
+                        self.assertFalse(combats[1].bots.actors)
+
+                        send(0x0dcd, bytes(4))  # Lobby load, before clicking Ready again.
+                        send(0x7037, struct.pack('>I', 1))
+                        self.assertEqual(receive(), (0x7038,ready.read_bytes()))
+                        self.assertEqual(receive(), (0x6667, ready.read_bytes()))
+                        send(0x0dcd, bytes(4))
+                        send(0x702f, b'\0')
+                        self.assertEqual(receive()[0], 0x7030)
+                        send(0x0dcd, bytes(4))
+                        self.assertEqual(receive(), (0x6666,ready.read_bytes()))
+                        send(0x002a, struct.pack('>I3i', 1, *initial))
+                        self.assertEqual(receive()[0], 0x821)
+                        self.assertTrue(games[1].actor_ready)
                     client.sendall(frame(13))
                 thread.join(5)
                 self.assertFalse(thread.is_alive())
@@ -784,6 +832,11 @@ class IngameSessionTests(unittest.TestCase):
                 self.assertEqual(output.getvalue().count('"event": "posture_speed_delta_sent"'),1)
             if interface == '--ingame-overlay':
                 overlay.assert_called_once_with(directory, start_collapsed=aircraft)
+            elif interface == '--launcher-control':
+                overlay.assert_called_once_with(directory,hud_only=True)
+                announcements=[json.loads(line) for line in output.getvalue().splitlines()
+                               if line.startswith('{') and '"launcher_control_started"' in line]
+                self.assertEqual([Path(row['directory']) for row in announcements],[directory])
             else:
                 overlay.assert_not_called()
             self.assertFalse((game / 'ROE_OfflineMenu.lua').exists())

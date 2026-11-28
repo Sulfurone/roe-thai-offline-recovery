@@ -47,3 +47,10 @@ def peer_facing(actor,heading,vertical):
     if not -math.pi<=heading<=math.pi or not -1<=vertical<=1:
         raise ValueError('Invalid peer facing')
     return 0x30,struct.pack('>QHH',actor,round((heading/math.pi+1)*65535/2),round((vertical+1)*65535/2))
+
+
+def peer_parachute_open(actor):
+    """Native one-shot open action emitted on entry to the glider state."""
+    uid(actor)
+    payload = struct.pack('<IQI', 7, actor, 0)
+    return 0x11ec, struct.pack('>I', len(payload)) + payload

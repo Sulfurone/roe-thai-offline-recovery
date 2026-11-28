@@ -11,14 +11,16 @@ from zipfile import ZipFile
 
 
 PREFIX = 'ROE-Thai-Offline/'
+MANIFEST = 'portable-manifest.json'
+CONSOLE_ENTRYPOINTS = {'Server-UI.cmd', 'Start-ROE.cmd', 'Verify-ROE.cmd'}
 
 
 def verify_archive(path):
     with ZipFile(path) as archive:
         files = [item.filename for item in archive.infolist() if not item.is_dir()]
-        manifest = json.loads(archive.read(PREFIX + 'portable-manifest.json'))
+        manifest = json.loads(archive.read(PREFIX + MANIFEST))
         digests = manifest['files']
-        expected = {PREFIX + name for name in digests} | {PREFIX + 'portable-manifest.json'}
+        expected = {PREFIX + name for name in digests} | {PREFIX + MANIFEST}
         if len(files) != len(expected) or set(files) != expected:
             raise ValueError('ZIP contents and the portable manifest differ.')
         required = {'runtime/python/pythonw.exe', 'server_ui.py', 'DISCLAIMER.txt'}
@@ -30,6 +32,20 @@ def verify_archive(path):
             with archive.open(PREFIX + name) as source:
                 if hashlib.file_digest(source, 'sha256').hexdigest() != digest:
                     raise ValueError(f'Portable ZIP hash differs: {name}')
+
+
+def exe_payload(source, destination):
+    with ZipFile(source) as original, ZipFile(destination, 'w') as payload:
+        manifest = json.loads(original.read(PREFIX + MANIFEST))
+        for name in CONSOLE_ENTRYPOINTS:
+            manifest['files'].pop(name, None)
+        for entry in original.infolist():
+            name = entry.filename.removeprefix(PREFIX)
+            if name in CONSOLE_ENTRYPOINTS:
+                continue
+            data = (json.dumps(manifest, indent=2).encode('utf-8')
+                    if name == MANIFEST else original.read(entry))
+            payload.writestr(entry, data)
 
 
 def main():
@@ -46,10 +62,13 @@ def main():
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix='roe-exe-build-', dir=output.parent) as folder:
         staged = Path(folder) / output.name
+        payload = Path(folder) / 'payload.zip'
+        exe_payload(archive, payload)
+        verify_archive(payload)
         references = ('System.IO.Compression.dll', 'System.IO.Compression.FileSystem.dll',
                       'System.Web.Extensions.dll', 'System.Windows.Forms.dll')
         subprocess.run([str(compiler), '/nologo', '/target:winexe', '/platform:x64', '/optimize+',
-                        f'/out:{staged}', f'/resource:{archive},portable.zip',
+                        f'/out:{staged}', f'/resource:{payload},portable.zip',
                         *(f'/reference:{name}' for name in references),
                         str(Path(__file__).with_name('portable_exe.cs').resolve())], check=True)
         staged.rename(output)

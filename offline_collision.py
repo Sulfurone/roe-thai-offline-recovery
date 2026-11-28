@@ -3,7 +3,7 @@
 Uses source collision geometry when available. It is not PhysX simulation,
 material penetration, navigation, or an exact swept character controller.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from collections import Counter
 import itertools
 import math
@@ -113,18 +113,22 @@ def convex_planes(points):
     return tuple(planes.values())
 
 
-def plane_hit(start,end,planes,padding=0):
+def plane_entry(start,end,planes,padding=0):
     enter,leave=0.,1.
     direction=sub(end,start)
     for normal,distance in planes:
         gap=distance+padding-dot(normal,start)
         speed=dot(normal,direction)
         if abs(speed)<1e-12:
-            if gap< -1e-8:return False
+            if gap< -1e-8:return None
         elif speed<0:enter=max(enter,gap/speed)
         else:leave=min(leave,gap/speed)
-        if enter>leave+1e-10:return False
-    return enter<=leave+1e-10
+        if enter>leave+1e-10:return None
+    return enter
+
+
+def plane_hit(start,end,planes,padding=0):
+    return plane_entry(start,end,planes,padding) is not None
 
 
 def segment_distance(a,b,c,d):
@@ -150,6 +154,7 @@ class Shape:
     axis:tuple=()
     radius:float=0
     flags:frozenset=frozenset()
+    part:int | None=None
 
     def blocks(self,start,end,padding=0,mode='solid'):
         if ('physxThrough' in self.flags or mode=='sight' and 'mSeeThrough' in self.flags
@@ -159,7 +164,7 @@ class Shape:
                 segment_distance(start,end,*self.axis)<=self.radius+padding)
 
 
-def primitive(kind,position=(0,0,0),rotation=(0,0,0,1),*,points=(),extents=(),radius=0,half_height=0,flags=frozenset()):
+def primitive(kind,position=(0,0,0),rotation=(0,0,0,1),*,points=(),extents=(),radius=0,half_height=0,flags=frozenset(),part=None):
     rotation=quaternion(rotation)
     if kind=='box':
         if len(extents)!=3 or any(not math.isfinite(v) or not 0<v<1e5 for v in extents):raise ValueError('Invalid box extents')
@@ -171,12 +176,12 @@ def primitive(kind,position=(0,0,0),rotation=(0,0,0,1),*,points=(),extents=(),ra
         if not 0<radius<1e5 or not 0<=half_height<1e5:raise ValueError('Invalid round shape')
         axis=tuple(add(position,rotate(rotation,p)) for p in ((-half_height,0,0),(half_height,0,0)))
         return Shape(tuple(min(p[i] for p in axis)-radius for i in range(3)),
-                     tuple(max(p[i] for p in axis)+radius for i in range(3)),axis=axis,radius=radius,flags=flags)
+                     tuple(max(p[i] for p in axis)+radius for i in range(3)),axis=axis,radius=radius,flags=flags,part=part)
     else:raise ValueError('Unknown collision primitive')
     transformed=tuple(add(position,rotate(rotation,p)) for p in points)
     planes=tuple((rotate(rotation,n),d+dot(rotate(rotation,n),position)) for n,d in planes)
     return Shape(tuple(min(p[i] for p in transformed) for i in range(3)),
-                 tuple(max(p[i] for p in transformed) for i in range(3)),planes=planes,flags=flags)
+                 tuple(max(p[i] for p in transformed) for i in range(3)),planes=planes,flags=flags,part=part)
 
 
 @dataclass(frozen=True)
@@ -200,12 +205,12 @@ class Model:
             return Node(lower,upper,(build(ordered[:middle]),build(ordered[middle:])),())
         self.root=build(self.shapes)
 
-    def blocks(self,start,end,padding=0,mode='solid'):
+    def blocks(self,start,end,padding=0,mode='solid',ignored_parts=()):
         stack=[self.root]
         while stack:
             node=stack.pop()
             if bounds_entry(start,end,node.lower,node.upper,padding) is None:continue
-            if any(s.blocks(start,end,padding,mode) for s in node.shapes):return True
+            if any(s.part not in ignored_parts and s.blocks(start,end,padding,mode) for s in node.shapes):return True
             stack.extend(node.children)
         return False
 
@@ -216,13 +221,15 @@ class Instance:
     position:tuple
     angles:tuple
     scale:float
+    inverse:tuple=field(init=False,repr=False,compare=False)
 
     def __post_init__(self):
         if (len(self.position)!=3 or len(self.angles)!=3
                 or any(not math.isfinite(v) or abs(v)>2e6 for v in (*self.position,*self.angles))
                 or not math.isfinite(self.scale) or not 0<self.scale<=1024):
             raise ValueError('Invalid collision instance transform')
+        x,y,z,w=euler_xyz(self.angles)
+        object.__setattr__(self,'inverse',(-x,-y,-z,w))
 
     def local_ray(self,start,end):
-        q=euler_xyz(self.angles);inverse=tuple(-x for x in q[:3])+(q[3],)
-        return tuple(tuple(v/self.scale for v in rotate(inverse,sub(p,self.position))) for p in (start,end))
+        return tuple(tuple(v/self.scale for v in rotate(self.inverse,sub(p,self.position))) for p in (start,end))

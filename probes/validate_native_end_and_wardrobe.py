@@ -48,7 +48,7 @@ def main():
     game = SimpleNamespace(actor_ready=True, actor_uid=TYPED_ACTOR_UID, vitals=Vitals(current=0))
     result = LocalRoundResult(game, SimpleNamespace(count=63, vitals={}))
     assert result.tick()
-    packets = dict(result.native_messages(room_uid, name, killer_uid=500, killer_name=b'OfflineBot1'))
+    packets = dict(result.native_messages(room_uid, name, kills=7, killer_uid=500, killer_name=b'OfflineBot1'))
 
     manager, panel, vtable = 0x10900000, 0x10920000, 0x10930000
     codec.uc.mem_write(panel, struct.pack('<I', vtable))
@@ -59,8 +59,8 @@ def main():
     hook(0x10ea020, lambda _: 2)
     hook(0xe7d080, lambda _: None, 2)
     hook(0xe79690, lambda _: panel, 1)
-    hook(0xebcd50, lambda stack: events.append(struct.unpack('<4I', bytes(codec.uc.mem_read(
-        codec.read32(stack + 4) + 0x90, 16)))), 1)
+    hook(0xebcd50, lambda stack: events.append(struct.unpack('<5I', bytes(codec.uc.mem_read(
+        codec.read32(stack + 4) + 0x90, 20)))), 1)
     hook(0x401000, lambda _: events.append('show original result panel'), 1)
 
     decode(0x0d77, packets[0x0d77])
@@ -70,8 +70,8 @@ def main():
     assert codec.read32(payload) == 500
     decode(0x0d62, packets[0x0d62])
     codec.invoke(0x128d6d0, 0, [payload - 4])
-    assert events == [0x0d75, (64, 64, 64, 64), 'show original result panel'], events
-    print('Native Thai callback accepted the match id and reached the original outcome-panel display call.')
+    assert events == [0x0d75, (64, 64, 64, 64, 7), 'show original result panel'], events
+    print('Native Thai callback passed the rank and kill count to the original outcome panel.')
 
     lobby = NativeLobby(team)
     transfer = struct.pack('>BBHBHHB', 1, 2, 0, 1, 15, 1, 0)

@@ -71,6 +71,8 @@ class IngameMailbox:
         seq, status, message = self.last_result
         message = message.replace('\n', ' ').replace('\r', ' ')[:240]
         body = f'token={self.token}\nready={int(snapshot["ready"])}\nseq={seq}\nstatus={status}\nmessage={message}\n'
+        for field in ('seated','weapons_enabled','vehicles_enabled'):
+            body+=f'{field}={int(snapshot.get(field,False))}\n'
         body+='bots_enabled='+str(int(snapshot.get('bots_enabled',False)))+'\nbot_mode='+str(snapshot.get('bot_mode') or '')+'\n'
         body+='bots_total='+str(snapshot.get('bots_total',0))+'\nbots_alive='+str(snapshot.get('bots_alive',0))+'\n'
         for key in ('round_state','round_placement','round_size'):

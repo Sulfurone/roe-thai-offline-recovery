@@ -73,6 +73,8 @@ class Brain:
     reload_at:float=0
     sense_at:float=0
     visible:bool=False
+    opponent:int|None=None
+    rival_at:float=0
     patrol_waypoint:int=0
     search_step:int=-1
     search_heading:float=0
@@ -85,6 +87,7 @@ class Brain:
 
 
 class BotAI:
+    ACTIVE_SLICE_SECONDS=.012
     WARMUP=8.
     EQUIP_DELAY=1.
     AIM_SECONDS=.8
@@ -100,6 +103,10 @@ class BotAI:
     PATROL_RADIUS=1200
     PATROL_WAYPOINTS=8
     DAMAGE=40
+    RIVAL_DAMAGE = 25
+    RIVAL_GRACE = 75.
+    RIVAL_DISTANCE = 4500
+    RIVAL_INTERVAL = 8.
     SHOT_SECONDS=.12
     MEMORY_SECONDS=12.
     SEARCH_RADIUS=425
@@ -123,6 +130,11 @@ class BotAI:
         self.last_retries=0
         self.events=[]
         self.last_shot=None
+        self.offscreen_at = 0.
+        self.offscreen_cursor = 0
+        self.active_cursor = 0
+        self.actor_updates = {}
+        self.zone_update_at = 0.
         bots.external_motion=True
         bots.motion_tick=self.motion_tick
         population.peer_visibility=visibility
@@ -167,6 +179,7 @@ class BotAI:
             brain.phase='waiting';brain.target=brain.last_known=None
             brain.search_step=-1
             brain.visible=False;brain.sense_at=0
+            brain.opponent=None
         return replies
 
     def patrol(self,uid,dt):
@@ -216,12 +229,12 @@ class BotAI:
         brain.facing_at=now+.1
         return replies+[peer_facing(brain.uid,heading,dz/length if length else 0)]
 
-    def walk_towards(self,uid,destination,seconds,*,speed=None):
+    def walk_towards(self,uid,destination,seconds,*,speed=None,arrival=None):
         actor=self.bots.actors[uid]
         point=actor['position']
         dx,dy=destination[0]-point[0],destination[1]-point[1]
         distance=math.hypot(dx,dy)
-        if distance<self.ARRIVAL_DISTANCE:
+        if distance<(self.ARRIVAL_DISTANCE if arrival is None else arrival):
             return self.stop_walking(uid)
         angle=math.atan2(dy,dx)
         speed=self.WALK_SPEED if speed is None else speed
@@ -310,11 +323,10 @@ class BotAI:
                                 current=g.vitals.current,original_damage_formula=False))
         return replies
 
-    def player_impact(self,origin,aim):
-        # Intersect the shot ray with a coarse vertical player body. Moving
+    def actor_impact(self, origin, aim, point):
+        # Intersect the shot ray with a coarse vertical body. Moving
         # along the ray is not a dodge; moving clear of it can be. Original
         # pose-dependent capsules, armor and hit parts remain separate work.
-        point=self.game.player_position
         delta=tuple(b-a for a,b in zip(origin,aim))
         length=math.sqrt(sum(v*v for v in delta))
         if length<1:return None
@@ -325,6 +337,121 @@ class BotAI:
         if (math.dist(impact[:2],point[:2])>55 or not point[2]-20<=impact[2]<=point[2]+180
                 or not self.visibility.clear(origin,impact)):return None
         return impact
+
+    def player_impact(self, origin, aim):
+        return self.actor_impact(origin, aim, self.game.player_position)
+
+    def brain_for(self, uid, now):
+        brain = self.brains.get(uid)
+        if brain is None:
+            template = self.loadouts[uid].primary
+            brain = Brain(uid, now, 0x2000000000100 + uid - self.bots.FIRST_UID,
+                          magazine=WEAPONS[template].capacity, weapon=template)
+            self.brains[uid] = brain
+        return brain
+
+    def rival_ready(self, uid, now):
+        actor = self.bots.actors.get(uid)
+        return (actor is not None and not actor.get('airborne') and self.bots.vitals[uid].current
+                and now >= actor.get('landed_at', actor.get('created', now)) + self.RIVAL_GRACE)
+
+    def find_rival(self, uid, point, origin, now):
+        nearby = []
+        for other, actor in self.bots.actors.items():
+            if other == uid or not self.rival_ready(other, now):
+                continue
+            feet = actor['position']
+            distance = math.dist(point, feet)
+            if 100 <= distance <= self.RIVAL_DISTANCE:
+                nearby.append((distance, other, (*feet[:2], feet[2] + 90)))
+        sight = getattr(self.visibility, 'sight_clear', self.visibility.clear)
+        for _, other, target in sorted(nearby)[:3]:
+            if sight(origin, target):
+                return other
+        return None
+
+    def damage_rival(self, shooter, victim, weapon):
+        hp = self.bots.vitals[victim]
+        before = hp.current
+        replies = self.bots.damage(victim, self.RIVAL_DAMAGE, killer=shooter, weapon=weapon)
+        self.events.append(dict(action='bot_peer_hit', shooter_uid=shooter, target_uid=victim,
+                                damage=before - hp.current, current=hp.current))
+        return replies
+
+    def offscreen_fights(self, now):
+        if now < self.offscreen_at:
+            return []
+        self.offscreen_at = now + .17
+        hidden = [uid for uid,actor in self.bots.actors.items() if not self.bots.visible(uid)
+                  and not actor.get('zone_running') and self.rival_ready(uid, now)]
+        if not hidden:
+            return []
+        start = self.offscreen_cursor % len(hidden)
+        self.offscreen_cursor += 2
+        replies = []
+        for uid in (hidden[start:] + hidden[:start])[:2]:
+            if not self.rival_ready(uid, now):
+                continue
+            brain = self.brain_for(uid, now)
+            if brain.reload_at and now >= brain.reload_at:
+                amount = min(WEAPONS[brain.weapon].capacity - brain.magazine, brain.reserve)
+                brain.magazine += amount
+                brain.reserve -= amount
+                brain.reload_at = 0
+            if not brain.magazine:
+                if brain.reserve and not brain.reload_at:
+                    brain.reload_at = now + self.RELOAD_SECONDS
+                continue
+            if now < max(brain.deadline, brain.rival_at):
+                continue
+            point = self.bots.actors[uid]['position']
+            origin = (*point[:2], point[2] + 150)
+            victim = self.find_rival(uid, point, origin, now)
+            if victim is None:
+                continue
+            feet = self.bots.actors[victim]['position']
+            aim = self.aim_at(origin, (*feet[:2], feet[2] + 90))
+            brain.magazine -= 1
+            brain.rival_at = now + self.RIVAL_INTERVAL
+            if self.actor_impact(origin, aim, feet) is not None:
+                replies.extend(self.damage_rival(uid, victim, brain.weapon))
+        return replies
+
+    def zone_destination(self, actor, now):
+        if self.bots.zones is None:return None
+        point=actor['position']
+        zone=self.bots.zones.migration_target(now,point,self.RUN_SPEED,actor.get('zone_running',False))
+        if zone is None:return None
+        dx,dy=point[0]-zone.x,point[1]-zone.y
+        distance=math.hypot(dx,dy)
+        if distance<=zone.radius:return None
+        interior=max(0.,zone.radius-min(500.,zone.radius/4))
+        return (zone.x+dx*interior/distance,zone.y+dy*interior/distance,point[2])
+
+    def offscreen_zone(self, now):
+        if self.bots.zones is None or not self.bots.streamed or now<self.zone_update_at:return
+        self.zone_update_at=now+.5
+        for uid,actor in self.bots.actors.items():
+            if self.bots.visible(uid) or actor.get('airborne') or not self.bots.vitals[uid].current:
+                continue
+            x,y,z=actor['position']
+            target=self.zone_destination(actor,now)
+            if target is None:
+                if actor.pop('zone_running',False):actor['origin']=actor['position']
+                continue
+            actor['zone_running']=True
+            angle=math.atan2(target[1]-y,target[0]-x)
+            step=min(self.RUN_SPEED*.5,math.dist((x,y),target[:2]))
+            for turn in (0,math.pi/4,-math.pi/4,math.pi/2,-math.pi/2):
+                dx=step*math.cos(angle+turn);dy=step*math.sin(angle+turn)
+                height=self.population.terrain.height_at(x+dx/2,y+dy/2)
+                end=self.population.terrain.height_at(x+dx,y+dy)
+                if (height is None or end is None or not (math.isfinite(height) and math.isfinite(end))
+                        or min(height,end)<6500
+                        or max(abs(height-z),abs(end-height))>step*.7+15):
+                    continue
+                actor['position']=(round(x+dx),round(y+dy),round(end)+5)
+                break
 
     def tick(self,now=None):
         now=time.monotonic() if now is None else now
@@ -340,15 +467,32 @@ class BotAI:
         # and jumping can be several metres above it and remain valid targets.
         # Airborne distance and occlusion are handled by the actual aim ray;
         # seated aircraft/vehicles, dead/unready and stale targets stay paused.
-        active=fresh
-        zone=self.bots.zones.migration_target(now) if self.bots.zones is not None else None
-        for uid,actor in self.bots.active_actors():
-            brain=self.brains.get(uid)
-            if brain is None:
-                template=self.loadouts[uid].primary
-                brain=Brain(uid,now,0x2000000000100+uid-self.bots.FIRST_UID,
-                            magazine=WEAPONS[template].capacity,weapon=template)
-                self.brains[uid]=brain
+        insertion = getattr(self.population, 'insertion', None)
+        player_ready_at = getattr(self.population, 'bot_spawn_at', None)
+        active = fresh and (insertion is None or not self.population.bot_start_delay
+                            or player_ready_at is not None and now >= player_ready_at)
+        rivals = self.mode == 'combat' and self.bots.count > 1
+        if self.mode!='target':self.offscreen_zone(now)
+        if rivals:
+            replies.extend(self.offscreen_fights(now))
+        actors=tuple(self.bots.active_actors())
+        if not actors:return replies
+        sliced=self.bots.count>self.bots.ACTIVE_LIMIT
+        if sliced:
+            start=self.active_cursor%len(actors)
+            actors=actors[start:]+actors[:start]
+        deadline=time.perf_counter()+self.ACTIVE_SLICE_SECONDS
+        for index,(uid,actor) in enumerate(actors):
+            if sliced and index and time.perf_counter()>=deadline:break
+            self.active_cursor+=1
+            if actor.get('airborne'):
+                continue
+            if sliced:
+                previous=self.actor_updates.get(uid)
+                self.actor_updates[uid]=now
+                dt=0 if previous is None else min(.5,max(0,now-previous))
+            can_fight_rivals = rivals and self.rival_ready(uid, now)
+            brain=self.brain_for(uid, now)
             activation=actor.get('activation',0)
             if activation!=brain.activation:
                 brain.activation=activation
@@ -359,11 +503,13 @@ class BotAI:
                 brain.heard_at=now
                 brain.phase='preparing'
                 brain.sense_at=0
+                brain.opponent=None
             if not self.bots.vitals[uid].current:
                 replies.extend(self.stop(brain))
                 brain.phase='dead'
                 continue
-            if brain.firing is not None and (now>=brain.stop_at or not active or self.mode!='combat'):
+            if brain.firing is not None and (now>=brain.stop_at or not (active or can_fight_rivals)
+                                             or self.mode!='combat'):
                 replies.extend(self.stop(brain))
             refresh=actor.get('retry',0)!=brain.peer_retry if self.bots.streamed else retry
             if now-brain.created>=self.EQUIP_DELAY and (not brain.equipped or refresh):
@@ -380,11 +526,24 @@ class BotAI:
                 self.events.append(dict(action='reloaded',uid=uid,magazine=brain.magazine,reserve=brain.reserve))
                 brain.phase='search'
                 replies.extend(self.stop_walking(uid))
-            if not active or not g.vitals.current or now-brain.created<self.WARMUP:
+            point=actor['position']
+            zone_destination=self.zone_destination(actor,now) if self.mode!='target' else None
+            if zone_destination is not None:
+                if brain.phase!='zone_run':replies.extend(self.stop(brain))
+                brain.phase='zone_run'
+                brain.target=brain.last_known=brain.opponent=None
+                brain.sense_at=0
+                actor['zone_running']=True
+                replies.extend(self.walk_towards(uid,zone_destination,dt,speed=self.RUN_SPEED,arrival=5))
+                continue
+            if actor.pop('zone_running',False):
+                actor['origin']=point
+            if not (active or can_fight_rivals) or now-brain.created<self.WARMUP:
                 replies.extend(self.stop_walking(uid))
                 brain.phase='waiting'
                 brain.target=None
                 brain.visible=False;brain.sense_at=0
+                brain.opponent=None
                 continue
             if self.mode!='combat':
                 brain.phase=self.mode
@@ -400,25 +559,38 @@ class BotAI:
                     if self.bots.streamed:replies.extend(self.stop_walking(uid,crouch=True))
                 else:brain.phase='empty'
                 continue
-            point=actor['position']
-            if zone is not None and math.hypot(point[0]-zone.x,point[1]-zone.y)>zone.radius:
-                brain.phase='zone_run'
-                brain.target=None
-                replies.extend(self.walk_towards(uid,(zone.x,zone.y,point[2]),dt,speed=self.RUN_SPEED))
-                continue
             origin=(point[0],point[1],point[2]+150)
             # Local torso aim, consistent with the coarse body capsule and
             # armour region. Exact pose-dependent bones remain pending.
-            target=(*g.player_position[:2],g.player_position[2]+90)
-            distance=math.dist(point,g.player_position)
             sight=getattr(self.visibility,'sight_clear',self.visibility.clear)
             if now>=brain.sense_at:
                 brain.sense_at=now+.2
-                brain.visible=distance<=self.DETECT_DISTANCE and sight(origin,target)
+                target=(*g.player_position[:2],g.player_position[2]+90)
+                opponent = None
+                if active and g.vitals.current and math.dist(point, g.player_position) <= self.DETECT_DISTANCE and sight(origin, target):
+                    opponent = g.actor_uid
+                elif can_fight_rivals and now >= brain.rival_at:
+                    opponent = self.find_rival(uid, point, origin, now)
+                if opponent != brain.opponent:
+                    brain.phase = 'search'
+                    brain.target = None
+                brain.opponent = opponent
+                brain.visible = opponent is not None
                 if brain.visible:
+                    if opponent != g.actor_uid:
+                        feet = self.bots.actors[opponent]['position']
+                        target = (*feet[:2], feet[2] + 90)
                     brain.search_step=-1
                     brain.contact_phase='search'
                     brain.contact_at=now;brain.last_known=target
+            if brain.opponent == g.actor_uid and active and g.vitals.current:
+                feet = g.player_position
+            elif (brain.opponent is not None and can_fight_rivals and now >= brain.rival_at
+                  and self.rival_ready(brain.opponent, now)):
+                feet = self.bots.actors[brain.opponent]['position']
+            else:
+                feet = None
+            distance = math.dist(point, feet) if feet is not None else math.inf
             visible=brain.visible and distance<=self.DETECT_DISTANCE
             if not visible:
                 brain.target=None
@@ -445,7 +617,7 @@ class BotAI:
                 continue
             if (self.bots.streamed and brain.phase=='cooldown' and now<brain.deadline
                     and brain.firing is None and distance>900):
-                angle=math.atan2(target[1]-point[1],target[0]-point[0])
+                angle=math.atan2(feet[1]-point[1],feet[0]-point[0])
                 angle+=math.pi/2 if uid%2 else -math.pi/2
                 side=(point[0]+250*math.cos(angle),point[1]+250*math.sin(angle),point[2])
                 replies.extend(self.walk_towards(uid,side,dt))
@@ -470,7 +642,9 @@ class BotAI:
                 replies.extend(self.face_target(brain,brain.target,now))
                 continue
             aim=brain.target
-            if aim is None or math.dist(origin,aim)<1 or distance>self.FIRE_DISTANCE or not self.visibility.clear(origin,aim):
+            is_player = brain.opponent == g.actor_uid
+            fire_distance = self.FIRE_DISTANCE if is_player else self.RIVAL_DISTANCE
+            if aim is None or math.dist(origin,aim)<1 or distance>fire_distance or not self.visibility.clear(origin,aim):
                 brain.phase='search'
                 continue
             if self.bots.streamed and sum(other.firing is not None and now<other.stop_at
@@ -483,10 +657,14 @@ class BotAI:
             brain.firing=(origin,aim);brain.stop_at=now+self.SHOT_SECONDS
             brain.phase='cooldown'
             brain.deadline=now+self.FIRE_INTERVAL+(.3 if self.bots.streamed else 0)
+            if not is_player:
+                brain.rival_at = now + self.RIVAL_INTERVAL
             # Aim is locked during reaction time: lateral movement can dodge
             # this approximation, rather than granting unavoidable hits.
-            impact=self.player_impact(origin,aim)
+            impact = self.player_impact(origin, aim) if is_player else self.actor_impact(origin, aim, feet)
             hit=impact is not None
             self.events.append(dict(action='bot_fire',uid=uid,magazine=brain.magazine,hit=hit))
-            if hit:replies.extend(self.damage_player(uid,impact))
+            if hit:
+                replies.extend(self.damage_player(uid,impact) if is_player else
+                               self.damage_rival(uid, brain.opponent, brain.weapon))
         return replies

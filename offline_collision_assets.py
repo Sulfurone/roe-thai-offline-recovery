@@ -47,6 +47,8 @@ def parse_model(root):
     shapes=[]
     for actor in actors:
         if actor.get('mUsage')!='PhysActorDesc::eSTATIC':raise ValueError('Nonstatic collision actor')
+        label=re.fullmatch(r'.*door.*_p([1-4])_collision',actor.get('mName',''),re.I)
+        part=int(label[1])-1 if label else None
         actor_position=vector(actor.find('mLocalPosition'),'xyz',(0,0,0))
         actor_rotation=quaternion(vector(actor.find('mLocalRotation'),'xyzw',(0,0,0,1)))
         for child in actor:
@@ -74,7 +76,7 @@ def parse_model(root):
                         height=row.get('mHalfHeight')
                         if height is None:raise ValueError('Unknown capsule height schema')
                         values['half_height']=float(height)
-                shapes.append(primitive(kind,position,rotation,flags=flags,**values))
+                shapes.append(primitive(kind,position,rotation,flags=flags,part=part,**values))
                 if len(shapes)>16384:raise ValueError('Collision model exceeds shape bound')
     return Model(shapes)
 

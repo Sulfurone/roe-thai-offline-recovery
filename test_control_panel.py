@@ -27,7 +27,7 @@ def ready_game(**kwargs):
 
 class ControlActionTests(unittest.TestCase):
     def test_validation_rejects_unbounded_or_unknown_commands(self):
-        for data in (None, {'action': 'weather', 'weather_id': 23},
+        for data in (None, {'action':'heal'}, {'action':'refill'}, {'action':'invincible','enabled':1}, {'action': 'weather', 'weather_id': 23},
                      {'action': 'weather', 'weather_id': True},
                      {'action': 'weapon', 'template': 10201, 'count': 6},
                      {'action': 'weapon', 'template': 10201, 'ammo': 1000},
