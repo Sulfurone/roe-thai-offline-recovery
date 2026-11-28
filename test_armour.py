@@ -66,16 +66,16 @@ class ArmourTests(unittest.TestCase):
         with self.assertRaises(ValueError):read_item(dict(kind=3,template=30001,uid=99,count=1,durability=3))
 
     def test_ai_damage_updates_armour_hp_and_feedback_without_reloading_weapon(self):
-        game,bots,ai,uid=setup();put(game.inventory,201002,12,10)
+        game,bots,ai,uid=setup();put(game.inventory,201002,12,18)
         p=game.player_position;impact=(p[0],p[1],p[2]+90)
         replies=ai.damage_player(uid,impact)
         self.assertEqual([m for m,b in replies],[0x3e82,0x1069,0x11eb])
-        self.assertEqual((game.vitals.current,game.inventory.items[1,12].durability),(988,2))
-        self.assertEqual(struct.unpack_from('>I',replies[-1][1],30)[0],12)
+        self.assertEqual((game.vitals.current,game.inventory.items[1,12].durability),(976,2))
+        self.assertEqual(struct.unpack_from('>I',replies[-1][1],30)[0],24)
         replies=ai.damage_player(uid,impact)
-        self.assertEqual((game.vitals.current,game.inventory.items[1,12].durability),(970,0))
+        self.assertEqual((game.vitals.current,game.inventory.items[1,12].durability),(938,0))
         self.assertEqual([m for m,b in ai.damage_player(uid,impact)],[0x1069,0x11eb])
-        self.assertEqual(game.vitals.current,950)
+        self.assertEqual(game.vitals.current,898)
         game.vitals.damage(1000);before=game.inventory.items[1,12]
         self.assertEqual(ai.damage_player(uid,impact),[])
         self.assertEqual(game.inventory.items[1,12],before)

@@ -154,7 +154,7 @@ class BotAITests(unittest.TestCase):
             packets=ai.tick(100.8)
             self.assertEqual(packets[1][0],0x11d4)
             self.assertEqual(packets[1][1][-1],0)
-            self.assertEqual(game.vitals.current,1000 if lateral else 980)
+            self.assertEqual(game.vitals.current,1000 if lateral else 960)
 
     def test_rooftop_target_is_not_immune_because_terrain_is_below_the_floor(self):
         game,bots,ai,uid=setup()
@@ -164,7 +164,7 @@ class BotAITests(unittest.TestCase):
         game.accept_self_position(point,100.8)
         packets=ai.tick(100.8)
         self.assertEqual([m for m,b in packets],[0x30,0x11d4,0x1069,0x11eb])
-        self.assertEqual(game.vitals.current,980)
+        self.assertEqual(game.vitals.current,960)
 
     def test_stale_distant_air_seated_dead_targets_and_obstruction_prevent_attacks(self):
         for reason in ('stale','air','seated','dead','wall'):
