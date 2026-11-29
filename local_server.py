@@ -1237,7 +1237,7 @@ def main():
                                     # Mode is selected in the original lobby.
                                     # Build this match from that selection, not
                                     # the mode saved when the connection opened.
-                                    reset_round()
+                                    if args.world_bot_squads:reset_round()
                                     started = time.monotonic()
                                     lobby_pushes = [(started + index * args.push_delay, mid, path)
                                                     for index, (mid, path) in enumerate(push_specs)]
