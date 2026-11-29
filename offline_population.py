@@ -7,7 +7,7 @@ import math
 import random
 import time
 
-from offline_ground_loot import MAX_GROUND_STACKS
+from offline_ground_loot import MAX_GROUND_STACKS, PICKUP_DISTANCE
 from offline_bot_descent import BotInsertion
 from offline_inventory import Item
 from offline_weapons import WEAPONS
@@ -288,49 +288,89 @@ class WorldPopulation:
     def landing_loot(self,position,now):
         game=self.control.gameplay
         world=game.ground_loot
+        previous=self.landing_loot_position
         if (not self.loot or world is None or not world.announced or now<self.landing_loot_retry_at
-                or self.landing_loot_position is not None
-                and math.dist(position[:2],self.landing_loot_position[:2])<2500):
+                or previous is not None and math.dist(position[:2],previous[:2])<2500
+                and abs(position[2]-previous[2])<300):
             return []
         self.landing_loot_retry_at=now+.4
         cell=tuple(value//self.CELL for value in position[:2])
         rng=random.Random(f'{self.seed}:landing-loot:{cell}')
-        prepare=getattr(self.terrain,'loot_placer',None)
-        placer=prepare(position,nearby_first=12) if prepare else None
         limit=min(self.AUTO_GROUND_CAP,MAX_GROUND_STACKS)
         pile_size=3 if self.extra_items else 2
+        if len(world.stacks)+pile_size>limit:
+            return []
+
+        def same_floor(point):
+            return (math.dist(position[:2],point[:2])<=self.LANDING_LOOT_REACH
+                    and abs(position[2]-point[2])<=300)
+
         stacks=[]
-        for _ in range(self.LANDING_LOOT_PILES):
-            if len(world.stacks)+pile_size>limit:
-                break
-            spot=self.choose_spot(position,rng,loot_placer=placer,
-                                  accept=lambda p:math.dist(position[:2],p[:2])<=self.LANDING_LOOT_REACH
-                                  and abs(position[2]-p[2])<=650)
-            if spot is None:
-                break
+        spot=self.landing_support_spot(position,rng)
+        if spot is not None:
+            # Send the reachable pile without starting a building sampler.
+            # Ordinary population will fill the surrounding area after touchdown.
+            self.spots.append(spot[:2])
             stacks.extend(self.landmark_pile(game,rng,spot))
-        walkable=getattr(self.terrain,'peer_walkable',None)
-        if not stacks and walkable is not None and len(world.stacks)+pile_size<=limit:
-            for _ in range(12):
-                heading=rng.uniform(0,math.tau)
-                radius=rng.uniform(350,1400)
-                px=round(position[0]+radius*math.cos(heading))
-                py=round(position[1]+radius*math.sin(heading))
-                floor=walkable(px,py)
-                if floor is None or abs(floor-position[2])>400:
-                    continue
-                visibility=self.peer_visibility
-                if visibility is not None and visibility.walk((*position[:2],round(floor)+5),(px,py,round(floor)+5)) is None:
-                    continue
-                if any(math.hypot(px-x,py-y)<150 for x,y in self.spots):
-                    continue
-                self.spots.append((px,py))
-                stacks.extend(self.landmark_pile(game,rng,(px,py,round(floor)+10)))
-                break
+        else:
+            prepare=getattr(self.terrain,'loot_placer',None)
+            placer=prepare(position,nearby_first=12,accept=same_floor) if prepare else None
+            for _ in range(self.LANDING_LOOT_PILES):
+                if len(world.stacks)+pile_size>limit:
+                    break
+                spot=self.choose_spot(position,rng,loot_placer=placer,accept=same_floor)
+                if spot is None:
+                    break
+                stacks.extend(self.landmark_pile(game,rng,spot))
+            if not stacks and self.peer_visibility is None:
+                walkable=getattr(self.terrain,'peer_walkable',None)
+                if walkable is not None:
+                    for _ in range(12):
+                        heading=rng.uniform(0,math.tau)
+                        radius=rng.uniform(350,1400)
+                        x=round(position[0]+radius*math.cos(heading))
+                        y=round(position[1]+radius*math.sin(heading))
+                        floor=walkable(x,y)
+                        if (floor is None or abs(floor-position[2])>400
+                                or any(math.hypot(x-a,y-b)<150 for a,b in self.spots)):
+                            continue
+                        self.spots.append((x,y))
+                        stacks.extend(self.landmark_pile(game,rng,(x,y,round(floor)+10)))
+                        break
         if stacks:
             self.landing_loot_position=position
             self.auto_item_ids.update(stack.entity for stack in stacks)
         return [stack.spawn() for stack in sorted(stacks,key=lambda s:math.dist(position,s.position))]
+
+    def landing_support_spot(self,position,rng):
+        visibility=self.peer_visibility
+        if visibility is None or not hasattr(visibility,'loot_support'):
+            return None
+        start=(*position[:2],position[2]+85)
+        direction=rng.uniform(0,math.tau)
+        offsets=((0,0),(50,0),(0,45)) if self.extra_items else ((0,0),(50,0))
+        for index in range(9):
+            heading=direction+index*math.tau/8
+            radius=0 if index==8 else (180 if index%2 else 280)
+            x=round(position[0]+radius*math.cos(heading))
+            y=round(position[1]+radius*math.sin(heading))
+            if any(math.hypot(x-a,y-b)<150 for a,b in self.spots):
+                continue
+            floor=visibility.loot_support(x,y,position[2])
+            if floor is None or floor<6480:
+                continue
+            for dx,dy in offsets:
+                support=visibility.loot_support(x+dx,y+dy,position[2]) if dx or dy else floor
+                if support is None or abs(support-floor)>20:
+                    break
+                point=(x+dx,y+dy,round(floor)+10)
+                if (math.dist(position,point)>PICKUP_DISTANCE
+                        or not visibility.clear(start,(*point[:2],point[2]+75),padding=20)
+                        or not visibility.clear((*point[:2],point[2]+35),(*point[:2],point[2]+115),padding=25)):
+                    break
+            else:
+                return x,y,round(floor)+10
+        return None
 
     def tick_landing_peers(self,now):
         return self.insertion.tick(now,quiet=True) if self.insertion is not None else []

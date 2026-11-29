@@ -278,7 +278,7 @@ class ThaiClientMap:
                             break
         return sorted(candidates)
 
-    def loot_placer(self, position, *, nearby_first=4):
+    def loot_placer(self, position, *, nearby_first=4, accept=None):
         x,y,_ = position
         distance = lambda p: math.hypot(p[0]-x,p[1]-y)
         floors = (self.indoor_floors.nearby(position,self.loot_houses(position))
@@ -306,7 +306,8 @@ class ThaiClientMap:
                 else:
                     spot = point
                 separation = 120 if entrance else 150
-                if all(math.hypot(spot[0]-a,spot[1]-b)>=separation for a,b in occupied):
+                if ((accept is None or accept(spot))
+                        and all(math.hypot(spot[0]-a,spot[1]-b)>=separation for a,b in occupied)):
                     placed += 1
                     return spot
             return None

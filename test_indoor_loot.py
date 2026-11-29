@@ -90,5 +90,53 @@ class IndoorLootTests(unittest.TestCase):
             self.assertIsNotNone(spot);heights.add(spot[2])
         self.assertEqual(heights,{8020,8340})
 
+    def test_landing_placer_skips_nearer_ground_floor_entrance(self):
+        point=(10000,12000,8340)
+        upstairs=(10300,12000,8340)
+        terrain=ThaiClientMap(SimpleNamespace(width=409600),b'',[],[(10000,12000,8010,1,0)])
+        terrain.indoor_floors=SimpleNamespace(nearby=lambda position,houses:[upstairs])
+        place=terrain.loot_placer(point,accept=lambda spot:abs(spot[2]-point[2])<=300)
+        self.assertEqual(place(random.Random(1),[]),upstairs)
+
+    def test_touchdown_loot_is_pickable_on_a_raised_platform(self):
+        from control_actions import ControlSession
+        from offline_ground_loot import PICKUP_DISTANCE
+        from offline_population import WorldPopulation
+        from service_pacing import LandingTraffic
+        from test_control_panel import ready_game
+        from test_ground_loot import request
+
+        platform=Instance('platform',(10000,12000,8820),(0,0,0),1)
+        slab=Model([primitive('box',(0,0,0),extents=(500,500,10))])
+        bound=(10000,12000,8820,1000)
+        terrain=ThaiClientMap(SimpleNamespace(width=409600,height_at=lambda x,y:8000),b'',[],
+                              [(10000,12000,8000,1,0)])
+        visibility=StaticVisibility(terrain,[bound],{bound:[platform]},SimpleNamespace(get=lambda path:slab))
+        point=(10000,12000,8840)
+        game=ready_game()
+        game.ground_loot.stacks.clear()
+        game.aircraft_continue_route=True
+        game.aircraft_exit_at=1
+        population=WorldPopulation(ControlSession(game),terrain,vehicles=False,extra_items=True)
+        population.peer_visibility=visibility
+        landing=LandingTraffic()
+        game.accept_self_position((point[0],point[1],9400),2)
+        self.assertTrue(landing.update(game,terrain,2))
+        self.assertIsNone(landing.loot_position)
+        game.accept_self_position(point,3)
+        self.assertTrue(landing.update(game,terrain,3))
+        self.assertIsNone(landing.loot_position)
+        game.accept_self_position(point,3.8)
+        self.assertTrue(landing.update(game,terrain,3.8))
+        self.assertEqual(landing.loot_position,point)
+        replies=population.landing_loot(landing.loot_position,3.8)
+        self.assertEqual([message for message,_ in replies],[0x821]*3)
+        self.assertEqual(population.landing_loot(point,4.5),[])
+        for stack in list(game.ground_loot.stacks.values()):
+            self.assertEqual(stack.position[2],point[2])
+            self.assertLessEqual(math.dist(stack.position,point),PICKUP_DISTANCE)
+            messages=[message for message,_ in game.handle(0x3b63,request(stack.entity,camera=point))]
+            self.assertIn(0x3b64,messages)
+
 
 if __name__=='__main__':unittest.main()

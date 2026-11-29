@@ -28,6 +28,9 @@ from offline_weapons import WEAPONS, magazine_capacity
 BOT_COMBAT_RESERVE=120
 SMOKE_GRENADE = 50002
 SMOKE_RADIUS = 600
+SMOKE_DURATION = 15.
+SMOKE_CONTACT_RANGE = 350
+SMOKE_AIM_ERROR_DEGREES = 65
 SMOKE_COVER_OFFSET = 380
 SMOKE_FLIGHT_SECONDS = .9
 SMOKE_THROW_DISTANCE = 1400
@@ -192,6 +195,7 @@ class BotAI:
         self.detailed = None
         self.navigation_available = True
         self.rescue_smokes = {}
+        self.smoke_clouds = []
         self.smoke_serial = 0x80000000
         self.driving = BotDriving(population, bots, visibility) if getattr(population, 'control', None) else None
         bots.external_motion=True
@@ -279,6 +283,15 @@ class BotAI:
         yaw=math.radians(self.rng.uniform(-self.AIM_ERROR_DEGREES,self.AIM_ERROR_DEGREES))
         return (origin[0]+dx*math.cos(yaw)-dy*math.sin(yaw),
                 origin[1]+dx*math.sin(yaw)+dy*math.cos(yaw),target[2])
+
+    def smoke_aim(self,origin,aim):
+        if not any(math.dist(origin,center)<=SMOKE_RADIUS for center,_ in self.smoke_clouds):
+            return aim
+        dx,dy=aim[0]-origin[0],aim[1]-origin[1]
+        yaw=math.radians(self.rng.uniform(-SMOKE_AIM_ERROR_DEGREES,SMOKE_AIM_ERROR_DEGREES))
+        pitch=math.radians(self.rng.uniform(-35,35))
+        return (origin[0]+dx*math.cos(yaw)-dy*math.sin(yaw),
+                origin[1]+dx*math.sin(yaw)+dy*math.cos(yaw),aim[2]+math.hypot(dx,dy)*math.tan(pitch))
 
     def equipment(self,uid):
         brain=self.brains.get(uid)
@@ -485,7 +498,7 @@ class BotAI:
         origin=(*point[:2],point[2]+150)
         if (active and not self.bots.same_team(uid,g.actor_uid)
                 and math.dist(point,g.player_position)<=self.DETECT_DISTANCE
-                and self.sight_clear(origin,(*g.player_position[:2],g.player_position[2]+90))):
+                and self.sight_clear(origin,(*g.player_position[:2],g.player_position[2]+90),close_smoke=True)):
             return g.actor_uid
         return self.find_rival(uid,point,origin,now) if rivals else None
 
@@ -515,7 +528,7 @@ class BotAI:
         distance=math.dist(point,feet) if feet is not None else math.inf
         return feet,distance,brain.visible and distance<=self.DETECT_DISTANCE
 
-    def damage_player(self,uid,impact):
+    def damage_player(self,uid,impact,weapon=WEAPON_TEMPLATE):
         if self.bots.same_team(uid,self.game.actor_uid):return []
         g=self.game
         if not g.vitals.alive:return []
@@ -539,7 +552,7 @@ class BotAI:
         if g.vitals.downed and not was_downed and self.squads:
             self.squads.report(g.actor_uid,uid,self.squads.position(uid),g.vitals.last_damage_at)
             replies.append(actor_status(g.actor_uid,ACTOR_DOWNED))
-            replies.extend(self.squads.knock_notice(g.actor_uid,uid,WEAPON_TEMPLATE))
+            replies.extend(self.squads.knock_notice(g.actor_uid,uid,weapon))
         if not g.vitals.alive:
             replies.append(death_packet(g.actor_uid))
         self.events.append(dict(action='player_hit',shooter_uid=uid,damage=applied,
@@ -560,6 +573,7 @@ class BotAI:
         t=max(0,min(1,sum((point[i]-origin[i])*delta[i] for i in (0,1))/xy)) if xy else 0
         impact=tuple(a+t*d for a,d in zip(origin,delta))
         if (math.dist(impact[:2],point[:2])>55 or not point[2]-20<=impact[2]<=point[2]+180
+                or not self.smoke_clear(origin,impact,close_smoke=True)
                 or not self.visibility.clear(origin,impact)):return None
         return impact
 
@@ -698,18 +712,35 @@ class BotAI:
             if 100 <= distance <= self.RIVAL_DISTANCE:
                 nearby.append((distance, other, (*feet[:2], feet[2] + 90)))
         for _, other, target in sorted(nearby)[:3]:
-            if self.sight_clear(origin, target):
+            if self.sight_clear(origin,target,close_smoke=True):
                 return other
         return None
 
-    def sight_clear(self, origin, target, *, solid=False):
-        for smoke in self.rescue_smokes.values():
-            if not smoke.detonated:
-                continue
-            center = (*smoke.position[:2], smoke.position[2] + 125)
+    def add_smoke_cloud(self,position,now):
+        self.smoke_clouds.append(((*position[:2],position[2]+125),now+SMOKE_DURATION))
+
+    def record_player_smoke(self,completion,now=None):
+        if completion is None or completion['template']!=SMOKE_GRENADE:
+            return
+        origin,position=completion['origin'],completion['position']
+        reference=completion['reference']
+        if math.dist(origin,position)>30000 or (reference is not None and math.dist(origin,reference)>500):
+            return
+        self.add_smoke_cloud(position,time.monotonic() if now is None else now)
+
+    def smoke_clear(self,origin,target,*,close_smoke=False):
+        for center,_ in self.smoke_clouds:
             if StaticVisibility.distance_to_segment(center, origin, target) <= SMOKE_RADIUS:
-                return False
-        check = self.visibility.clear if solid else getattr(self.visibility, 'sight_clear', self.visibility.clear)
+                # Only point-blank opponents in the same cloud can be acquired.
+                if (not close_smoke or math.dist(origin,target)>SMOKE_CONTACT_RANGE
+                        or max(math.dist(origin,center),math.dist(target,center))>SMOKE_RADIUS):
+                    return False
+        return True
+
+    def sight_clear(self, origin, target, *, close_smoke=False):
+        if not self.smoke_clear(origin,target,close_smoke=close_smoke):
+            return False
+        check = getattr(self.visibility, 'sight_clear', self.visibility.clear)
         return check(origin, target)
 
     def damage_rival(self, shooter, victim, weapon):
@@ -783,7 +814,7 @@ class BotAI:
             if now < max(brain.deadline, brain.rival_at):
                 continue
             feet = self.bots.actors[victim]['position']
-            aim = self.aim_at(origin, (*feet[:2], feet[2] + 90))
+            aim = self.smoke_aim(origin,self.aim_at(origin,(*feet[:2],feet[2]+90)))
             brain.magazine -= 1
             brain.rival_at = now + self.RIVAL_INTERVAL
             self.hear_shot(origin,now,shooter=uid)
@@ -919,7 +950,7 @@ class BotAI:
                     del items[key]
                 else:
                     items[key] = replace(item, count=item.count - 1)
-                smoke = RescueSmoke(knocked_at, now + SMOKE_FLIGHT_SECONDS, now + 15,
+                smoke = RescueSmoke(knocked_at, now + SMOKE_FLIGHT_SECONDS, now + SMOKE_FLIGHT_SECONDS + SMOKE_DURATION,
                                     position, brain.uid, self.smoke_serial)
                 self.smoke_serial = (self.smoke_serial + 1) & 0xffffffff
                 self.rescue_smokes[target] = smoke
@@ -1074,11 +1105,13 @@ class BotAI:
         self.navigation_available=True
         g=self.game
         replies=self.squads.tick(now) if self.squads else []
+        self.smoke_clouds=[cloud for cloud in self.smoke_clouds if now<cloud[1]]
         for target, smoke in tuple(self.rescue_smokes.items()):
             if now >= smoke.expires_at:
                 del self.rescue_smokes[target]
             elif not smoke.detonated and now >= smoke.lands_at:
                 smoke.detonated = True
+                self.add_smoke_cloud(smoke.position,smoke.lands_at)
                 replies.append(throw_effect(SMOKE_GRENADE, smoke.serial, smoke.position, smoke.owner))
         retry=self.last_retries!=self.bots.retries
         self.last_retries=self.bots.retries
@@ -1332,14 +1365,17 @@ class BotAI:
             if not is_player and now<brain.rival_at:
                 continue
             aim=brain.target
+            target=(*feet[:2],feet[2]+90)
             if (aim is None or math.dist(origin,aim)<1 or distance>fire_distance
-                    or not self.sight_clear(origin,aim,solid=True)):
+                    or not self.smoke_clear(origin,target,close_smoke=True)
+                    or not self.visibility.clear(origin,aim)):
                 brain.phase='search'
                 continue
             if self.bots.streamed and sum(other.firing is not None and now<other.stop_at
                                           for other in self.brains.values())>=self.MAX_SIMULTANEOUS_SHOOTERS:
                 brain.deadline=now+.12
                 continue
+            aim=self.smoke_aim(origin,aim)
             brain.magazine-=1
             replies.extend(self.face_target(brain,aim,now))
             replies.append(peer_fire(uid,origin,aim))
@@ -1355,6 +1391,6 @@ class BotAI:
             hit=impact is not None
             self.events.append(dict(action='bot_fire',uid=uid,magazine=brain.magazine,hit=hit))
             if hit:
-                replies.extend(self.damage_player(uid,impact) if is_player else
+                replies.extend(self.damage_player(uid,impact,brain.weapon) if is_player else
                                self.damage_rival(uid, brain.opponent, brain.weapon))
         return replies

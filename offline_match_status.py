@@ -22,8 +22,11 @@ def room_kill_broadcast(killer_uid, killer_name, victim_uid, victim_name, weapon
     vehicle=weapon if vehicle_impact else 0
     if vehicle_impact:
         weapon=0
-    # Solo mode has no separate downer or team flags.
-    body=participant(killer_uid,killer_name)+participant(0,b'')+struct.pack('>I',weapon)
+    # The native HUD reads the downer fields for a knock and the killer fields
+    # for a final elimination.
+    source=participant(killer_uid,killer_name)
+    empty=participant(0,b'')
+    body=(empty+source if knocked else source+empty)+struct.pack('>I',weapon)
     # Original field order ends in bHit_down, bKill_team, bDown_team,
     # bCop_team and bHit_head. A knock must retain the survivor count.
     body+=participant(victim_uid,victim_name)+struct.pack('>3I5B',alive,vehicle,reason,int(knocked),0,0,0,int(headshot))

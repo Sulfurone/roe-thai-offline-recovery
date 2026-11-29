@@ -114,6 +114,39 @@ class StaticVisibility:
                 if model.blocks(a,b,padding/instance.scale,mode):return False
         return True
 
+    def loot_support(self,x,y,height):
+        """Find terrain or an upward-facing solid close to the player's feet."""
+        from offline_collision import bounds_entry
+        from offline_indoor_loot import vertical_interval
+
+        bottom,top=height-180,height+60
+        floor=self.terrain.height_at(x,y)
+        support=floor if floor is not None and bottom<=floor<=top else None
+        if self.assets is None:
+            return support
+        start,end=(x,y,top),(x,y,bottom)
+        for bound in self.candidates(start,end):
+            if self.distance_to_segment(bound[:3],start,end)>bound[3]:
+                continue
+            for instance in self.instances.get(bound,()):
+                if instance is None:
+                    continue
+                model=self.assets.get(instance.path)
+                if model is None:
+                    continue
+                local_start,local_end=instance.local_ray(start,end)
+                nodes=[model.root]
+                while nodes:
+                    node=nodes.pop()
+                    if bounds_entry(local_start,local_end,node.lower,node.upper) is None:
+                        continue
+                    nodes.extend(node.children)
+                    for shape in node.shapes:
+                        hit=vertical_interval(instance,shape,x,y,bottom,top)
+                        if hit is not None and hit[2]>=.85 and (support is None or hit[1]>support):
+                            support=hit[1]
+        return support
+
     def walk(self,start,end):
         if (len(start)!=3 or len(end)!=3 or any(not math.isfinite(v) or abs(v)>=2000000 for v in (*start,*end))
                 or math.dist(start,end)>2500):return None

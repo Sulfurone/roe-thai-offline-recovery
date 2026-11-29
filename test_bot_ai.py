@@ -92,6 +92,46 @@ class VisibilityTests(unittest.TestCase):
 
 
 class BotAITests(unittest.TestCase):
+    def test_player_smoke_blocks_a_shot_already_being_aimed(self):
+        from offline_inventory import Item
+        from test_throwables import finish,start
+
+        game,bots,ai,uid=setup()
+        game.throwables_enabled=True
+        game.inventory.items[1,5]=Item(5,50002,0x100110,1)
+        bot_point=(327600,271700,6505)
+        bots.actors[uid].update(position=bot_point,origin=bot_point)
+        ai.tick(100)
+        brain=ai.brains[uid]
+        self.assertEqual(brain.phase,'aim')
+        self.assertEqual(game.handle(0x1004,start(50002))[0][1][-4:],bytes(4))
+        detonation=finish(50002)[:8]+struct.pack('>3iBI',326700,271700,6505,0,37)
+        self.assertEqual([mid for mid,_ in game.handle(0x1007,detonation)],[0x1008,0x1009])
+        ai.record_player_smoke(game.throws.take_completion(),100.75)
+        game.accept_self_position(game.player_position,100.8)
+        self.assertNotIn(0x11d4,[mid for mid,_ in ai.tick(100.8)])
+        self.assertEqual((game.vitals.current,brain.magazine),(1000,30))
+        origin=(*bot_point[:2],6655)
+        target=(*game.player_position[:2],6595)
+        self.assertFalse(ai.sight_clear(origin,target))
+        ai.tick(116)
+        self.assertTrue(ai.sight_clear(origin,target))
+
+    def test_point_blank_aim_spreads_when_smoke_appears_after_target_lock(self):
+        game,bots,ai,uid=setup()
+        ai.tick(100)
+        brain=ai.brains[uid]
+        self.assertEqual(brain.phase,'aim')
+        locked_aim=brain.target
+        ai.add_smoke_cloud((325900,271700,6505),100.75)
+        game.accept_self_position(game.player_position,100.8)
+        with patch.object(ai.rng,'uniform',side_effect=[65,0]):
+            packets=ai.tick(100.8)
+        shot=next(body for mid,body in packets if mid==0x11d4)
+        self.assertNotEqual(struct.unpack_from('>3f',shot,20),locked_aim)
+        self.assertEqual(game.vitals.current,1000)
+        self.assertEqual(brain.magazine,29)
+
     def test_missing_spawn_retries_in_same_cell_after_cooldown(self):
         game,bots,ai,uid=setup()
         bots.actors.clear();bots.vitals.clear()

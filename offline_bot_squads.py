@@ -7,6 +7,7 @@ import math
 import struct
 
 from offline_peer_messages import ACTOR_ALIVE, ACTOR_END_RESCUE, actor_status
+from offline_vehicles import LAND_VEHICLES
 
 
 class BotSquads:
@@ -53,7 +54,8 @@ class BotSquads:
             if member == self.game.actor_uid:return self.player_name.rstrip(b'\0')
             return self.bots.name_for(member).encode('ascii') if member in self.teams else b''
         return [room_kill_broadcast(killer or 0,name(killer),uid,name(uid),weapon or 0,
-                                   survivor_count(self.game,self.bots),headshot=headshot,knocked=True)]
+                                   survivor_count(self.game,self.bots),headshot=headshot,
+                                   vehicle_impact=weapon in LAND_VEHICLES,knocked=True)]
 
     def same_team(self, first, second):
         return first in self.teams and second in self.teams and self.teams[first] == self.teams[second]

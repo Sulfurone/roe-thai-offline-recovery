@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from offline_combat import BotCombat, Shot
 from offline_inventory import OfflineInventory
-from offline_match_status import survivor_count
+from offline_match_status import room_kill_broadcast,survivor_count
 from offline_peer_messages import ACTOR_ALIVE, ACTOR_DOWNED, ACTOR_END_RESCUE, ACTOR_RESCUE, actor_status
 from test_bot_squads import setup
 
@@ -176,6 +176,22 @@ class SquadRecoveryTests(unittest.TestCase):
         self.assertTrue(squads.start_rescue(uid,game.actor_uid,100))
         squads.recovery_tick(108)
         self.assertEqual(game.vitals.current,300)
+
+    def test_ai_knock_notice_uses_the_elimination_feed_and_actual_weapon(self):
+        game,bots,squads,ai,_=setup()
+        enemy=bots.FIRST_UID+3
+        game.vitals.current=1
+        impact=(*game.player_position[:2],game.player_position[2]+90)
+        packets=ai.damage_player(enemy,impact,10301)
+        elimination=room_kill_broadcast(enemy,bots.name_for(enemy).encode('ascii'),game.actor_uid,
+                                        squads.player_name.rstrip(b'\0'),10301,8)
+        knock=next(body for mid,body in packets if mid==elimination[0])
+        source_size=12+struct.unpack_from('>I',elimination[1],8)[0]
+        self.assertEqual(knock[:13],struct.pack('>QI',0,1)+b'\0')
+        self.assertEqual(knock[13:13+source_size],elimination[1][:source_size])
+        self.assertEqual(knock[13+source_size:-5],elimination[1][source_size+13:-5])
+        self.assertEqual(knock[-5:],b'\1'+elimination[1][-4:])
+        self.assertFalse(any(mid in (0x47e,0x533) for mid,_ in packets))
 
     def test_team_wipe_and_bleeding_finish_downed_members(self):
         game,bots,squads,_,_=setup()

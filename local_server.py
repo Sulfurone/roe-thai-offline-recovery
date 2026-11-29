@@ -1400,9 +1400,12 @@ def main():
                                 if (message_id==0x3e80 and application[26:27]==b'\1'
                                         and gameplay.inventory is not None and gameplay.inventory.last_transfer_event):
                                     emit('inventory_transfer',**gameplay.inventory.last_transfer_event)
-                                if blast is not None and message_id==0x1007:
-                                    gameplay_replies.extend(blast.complete(gameplay.throws.take_completion()))
-                                    for event in blast.events:emit('throwable_combat',**event)
+                                if message_id==0x1007 and (blast is not None or ai is not None):
+                                    completion=gameplay.throws.take_completion()
+                                    if ai is not None:ai.record_player_smoke(completion)
+                                    if blast is not None:
+                                        gameplay_replies.extend(blast.complete(completion))
+                                        for event in blast.events:emit('throwable_combat',**event)
                                 if message_id==0x2a and gameplay.last_medicine_cancel:
                                     emit('medicine_cancelled',source='native_movement_action',action=20)
                                 if combat is not None and message_id==0x002f:
