@@ -1,3 +1,4 @@
+import math
 import struct
 import unittest
 from unittest.mock import patch
@@ -23,7 +24,7 @@ def roster(count):
 
 
 class BotDescentTests(unittest.TestCase):
-    def test_airborne_pose_is_repeated_after_late_model_loading(self):
+    def test_aircraft_exit_replays_for_a_reloaded_actor(self):
         game=OfflineGameplay();bots=roster(6)
         population=WorldPopulation(ControlSession(game),Flat(),bots=bots)
         insertion=BotInsertion(population);insertion.started=100
@@ -31,10 +32,12 @@ class BotDescentTests(unittest.TestCase):
         descent=Descent((120000,120000,75000),(121000,120000,6505),100)
         bots.actors[uid]=dict(position=descent.sample(101)[0],sequence=1,airborne=True,descent_phase='freefall')
         first=insertion.move_peer(uid,descent,101,announce=True)
-        self.assertEqual(first[0][1][35],4)
-        bots.actors[uid]['position']=descent.sample(102.1)[0]
+        self.assertEqual(first[0][1][35],24)
+        self.assertEqual(insertion.move_peer(uid,descent,102)[0][1][35],0)
+        bots.actors[uid]['position']=descent.sample(102)[0]
+        bots.actors[uid]['descent_needs_pose']=True
         again=insertion.move_peer(uid,descent,102.1)
-        self.assertEqual(again[0][1][35],4)
+        self.assertEqual(again[0][1][35],24)
 
     def test_offscreen_survivor_keeps_running_into_zone_after_leaving_interest(self):
         from types import SimpleNamespace
@@ -76,24 +79,24 @@ class BotDescentTests(unittest.TestCase):
         population=WorldPopulation(ControlSession(game),Flat(),bots=bots)
         insertion=BotInsertion(population)
         insertion.started=100
-        descent=Descent((120000,120000,20000),(122000,120000,6505),100)
+        descent=Descent((120000,120000,20000),(122000,120000,6505),99)
         uid=bots.FIRST_UID
         point,phase=descent.sample(101)
         bots.active.add(uid)
         bots.actors[uid]=dict(position=point,sequence=1,airborne=True,descent_phase=phase)
         first=insertion.move_peer(uid,descent,101,announce=True)
         self.assertEqual([mid for mid,_ in first],[0x25])
-        self.assertEqual(first[0][1][35],30)
+        self.assertEqual(first[0][1][35],24)
         old_end=struct.unpack_from('>I',first[0][1],37)[0]
         self.assertEqual([mid for mid,_ in bots.handle(0xbe6,struct.pack('>IIQ',2,1,uid))],[0xbe7,0x1069])
         updated=insertion.move_peer(uid,descent,101.2)
         next_frame=updated[0][1]
         self.assertEqual([mid for mid,_ in updated],[0x25])
         self.assertGreater(struct.unpack_from('>I',next_frame,24)[0],old_end)
-        self.assertEqual(next_frame[35],30)
+        self.assertEqual(next_frame[35],24)
         self.assertEqual([mid for mid,_ in insertion.move_peer(uid,descent,101.5)],[0x25,0x11ec])
         self.assertEqual([mid for mid,_ in insertion.move_peer(uid,descent,101.7)],[0x25])
-        self.assertEqual(insertion.move_peer(uid,descent,102.3)[0][1][35],29)
+        self.assertEqual(insertion.move_peer(uid,descent,102.3)[0][1][35],0)
 
     def test_rivals_get_a_landing_grace_period_and_need_sustained_hits(self):
         game=OfflineGameplay()
@@ -130,28 +133,31 @@ class BotDescentTests(unittest.TestCase):
         self.assertEqual(len(population.insertion.routes), 63)
         first = min(population.insertion.routes.values(), key=lambda route: route.jump_at)
         self.assertEqual(first.start, game.route_position_at(first.jump_at - game.route_started))
+        self.assertGreater(math.dist(first.start[:2],first.landing[:2]),15000)
         past_exit = first.jump_at + .5
         with patch('offline_population.time.monotonic', return_value=past_exit):
             packets = population.tick()
         self.assertIn(0x565, [mid for mid, _ in packets])
         self.assertTrue(any(actor['airborne'] for actor in bots.actors.values()))
-        self.assertIn(4, [body[35] for mid, body in packets if mid == 0x25])
+        self.assertIn(24, [body[35] for mid, body in packets if mid == 0x25])
         self.assertGreater(first.position_at(past_exit)[0][2], 70000)
-        early = first.position_at(first.jump_at + 2)[0][2] - first.position_at(first.jump_at + 3)[0][2]
-        later = first.position_at(first.jump_at + 15)[0][2] - first.position_at(first.jump_at + 16)[0][2]
-        self.assertGreater(early, later)
-        self.assertGreater(later, 0)
+        opens_at = first.jump_at + first.freefall_duration
+        early,early_next=(first.sample(first.jump_at+t)[0] for t in (2,3))
+        later,later_next=(first.sample(opens_at+t)[0] for t in (1,2))
+        self.assertGreater(early[2]-early_next[2],later[2]-later_next[2])
+        self.assertGreater(later[2]-later_next[2],0)
+        self.assertGreater(math.dist(later[:2],later_next[:2]), math.dist(early[:2],early_next[:2]))
         flying_uid = next(iter(bots.actors))
         self.assertEqual(bots.damage(flying_uid, 1000), [])
 
-        # Send the stance before the separate canopy trigger and keep the 3D path.
-        with patch('offline_population.time.monotonic', return_value=first.jump_at + 15):
+        # Keep the trajectory moving while the separate glider cue is queued.
+        with patch('offline_population.time.monotonic', return_value=opens_at + .1):
             packets = population.tick()
-        self.assertTrue(any(body[35] == 30 for mid, body in packets if mid == 0x25))
+        self.assertEqual(bots.actors[flying_uid]['descent_phase'],'gliding')
         self.assertFalse(any(mid == 0x11ec for mid,_ in packets))
         opened = []
-        for seconds in (15.2, 15.4, 15.6, 15.8, 16.0):
-            with patch('offline_population.time.monotonic', return_value=first.jump_at + seconds):
+        for seconds in (.2, .4, .6, .8, 1.0):
+            with patch('offline_population.time.monotonic', return_value=opens_at + seconds):
                 opened.extend(body for mid, body in population.tick() if mid == 0x11ec)
         self.assertTrue(opened)
         self.assertTrue(all(struct.unpack('<IQI', body[4:])[0] == 7 for body in opened))

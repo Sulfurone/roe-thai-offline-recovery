@@ -53,7 +53,7 @@ def peer_facing(actor,heading,vertical):
     return 0x30,struct.pack('>QHH',actor,round((heading/math.pi+1)*65535/2),round((vertical+1)*65535/2))
 
 
-def peer_parachute_open(actor):
+def peer_glider_open(actor):
     """Native one-shot open action emitted on entry to the glider state."""
     uid(actor)
     payload = struct.pack('<IQI', 7, actor, 0)

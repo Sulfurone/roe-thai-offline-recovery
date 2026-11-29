@@ -5,12 +5,15 @@ import math
 import random
 
 from offline_bots import PEER_TICK_MS, peer_locomotion, peer_motion
-from offline_peer_messages import peer_parachute_open
+from offline_peer_messages import peer_glider_open
 
 
-# 0x25 action 30 also starts the native parachute transition.
-DESCENT_ACTION = {'landed': 1, 'freefall': 4, 'parachute': 29}
-DEPLOY_PARACHUTE = 30
+# Action 24 is the native trajectory event recorded on aircraft exit.
+EXIT_AIRCRAFT = 24
+STAND = 1
+FREEFALL_SPEED = 3000
+GLIDE_SPEED = 900
+GLIDER_OPEN_HEIGHT = 11000
 
 
 @dataclass(frozen=True)
@@ -19,16 +22,24 @@ class Descent:
     landing: tuple
     jump_at: float
 
+    @property
+    def freefall_duration(self):
+        height = self.start[2] - self.landing[2]
+        return max(0, height - GLIDER_OPEN_HEIGHT) / FREEFALL_SPEED
+
     def sample(self, now):
         elapsed = max(0, now - self.jump_at)
         height = self.start[2] - self.landing[2]
-        # Freefall until the deployment altitude, then a slower descent.
-        freefall = max(0, height - 11000) / 4800
-        duration = freefall + min(height, 11000) / 900
-        progress = min(1, elapsed / duration)
-        drop = min(height, min(elapsed, freefall) * 4800 + max(0, elapsed - freefall) * 900)
+        freefall = self.freefall_duration
+        glide = min(height, GLIDER_OPEN_HEIGHT) / GLIDE_SPEED
+        freefall_elapsed = min(elapsed, freefall)
+        glide_elapsed = min(glide, max(0, elapsed - freefall))
+        # The open glider covers more ground per second while losing altitude slower.
+        glide_weight = 1.6
+        progress = (freefall_elapsed + glide_weight * glide_elapsed) / (freefall + glide_weight * glide)
+        drop = min(height, freefall_elapsed * FREEFALL_SPEED + glide_elapsed * GLIDE_SPEED)
         x, y = (round(a + (b - a) * progress) for a, b in zip(self.start[:2], self.landing[:2]))
-        phase = 'landed' if elapsed >= duration else 'parachute' if elapsed >= freefall else 'freefall'
+        phase = 'landed' if elapsed >= freefall + glide else 'gliding' if elapsed >= freefall else 'freefall'
         return (x, y, round(self.start[2] - drop)), phase
 
     def position_at(self, now):
@@ -37,7 +48,7 @@ class Descent:
 
 
 class BotInsertion:
-    CANOPY_CUE_DELAY = .25
+    GLIDER_CUE_DELAY = .25
 
     def __init__(self, population):
         self.population = population
@@ -91,7 +102,13 @@ class BotInsertion:
             fraction = .08 + .8 * (group + .5) / groups
             choices = sorted(self.anchors, key=lambda anchor: abs(anchor[0] - fraction))
             share, launch = choices[attempt % len(choices)]
-            landing = self.population.choose_spot(launch, self.rng, peer=True,
+            approach = launch
+            if attempt < 4:
+                heading = self.rng.uniform(0, math.tau)
+                distance = self.rng.uniform(25000, 38000)
+                approach = (round(launch[0] + distance * math.cos(heading)),
+                            round(launch[1] + distance * math.sin(heading)), launch[2])
+            landing = self.population.choose_spot(approach, self.rng, peer=True,
                 accept=lambda point: launch[2] - point[2] >= 2000)
             if landing is None:
                 self.unplanned.append((index, attempt + 1))
@@ -127,20 +144,33 @@ class BotInsertion:
         height=self.population.terrain.height_at(*anchor[:2])
         if height is None or height<6499.99:return
         ground=(*anchor[:2],round(height)+5)
+        launch=self.aircraft_at(min(1,max(0,(exited-self.started)/self.duration)))
+        projected=ground
+        lead=min(16000,max(0,(anchor[2]-height-3000)*.3))
+        if lead and self.origin[:2]!=self.endpoint[:2]:
+            dx,dy=(anchor[i]-launch[i] for i in range(2))
+            if math.hypot(dx,dy)<4000:
+                dx,dy=(self.endpoint[i]-self.origin[i] for i in range(2))
+            length=math.hypot(dx,dy)
+            x,y=round(anchor[0]+lead*dx/length),round(anchor[1]+lead*dy/length)
+            floor=self.population.terrain.height_at(x,y)
+            if floor is not None and 6499.99<=floor<launch[2]-2000:
+                projected=(x,y,round(floor)+5)
         for slot in range(self.squads.ally_count):
             uid=self.bots.FIRST_UID+slot
             actor=self.bots.actors.get(uid)
             if actor is not None and not actor.get('airborne'):continue
             old=self.routes.get(uid)
-            # Keep the validated landing once the canopy is low. Rebuilding
+            # Keep the validated landing once the glider is low. Rebuilding
             # its full descent every half-second can move a nearly landed
             # teammate through a hill or building as the player moves.
             if old and old.sample(now)[0][2]-old.landing[2]<3000:
                 continue
-            landing=self.nearby_landing(ground,slot+1)
+            landing=self.nearby_landing(projected,slot+1)
+            if landing is None and projected!=ground:
+                landing=self.nearby_landing(ground,slot+1)
             if landing is None:continue
-            launch=old.start if old else self.aircraft_at(min(1,max(0,(exited-self.started)/self.duration)))
-            self.routes[uid]=Descent(launch,landing,exited+slot*.15)
+            self.routes[uid]=Descent(old.start if old else launch,landing,exited+slot*.15)
 
     def move_peer(self, uid, descent, now, *, announce=False):
         actor = self.bots.actors[uid]
@@ -149,37 +179,30 @@ class BotInsertion:
         start = position if announce else actor['position']
         tick = self.bots.motion_tick(now) if self.bots.motion_tick else max(1, round((now - self.started) * 1000 / PEER_TICK_MS))
         profile_changed = actor.pop('descent_needs_pose', False)
-        reset_pose = announce or phase != previous_phase or profile_changed
-        refresh_pose = (reset_pose
-                        or now >= actor.get('descent_pose_at', math.inf))
-        if refresh_pose:actor['descent_pose_at']=now+1.
+        reset_pose = announce or profile_changed
         first_tick = tick if announce else max(1, actor.get('descent_tick', tick - 1) + 1)
         replies = []
         if any(abs(a - b) > 32767 for a, b in zip(start, position)):
             replies.append(peer_motion(uid, position, tick))
             start = position
             first_tick = max(tick, first_tick)
-            refresh_pose = True
             reset_pose = True
         heading = math.atan2(descent.landing[1] - descent.start[1], descent.landing[0] - descent.start[0])
         next_tick = max(tick, first_tick + 1)
         speed = min(65535, round(math.dist(start, position) * 1000 / ((next_tick - first_tick) * PEER_TICK_MS)))
-        action = DESCENT_ACTION[phase] if refresh_pose else 0
-        if phase == 'parachute' and reset_pose:
-            action = DEPLOY_PARACHUTE
+        action = STAND if phase == 'landed' else EXIT_AIRCRAFT if reset_pose else 0
         actor['sequence'] += 1
         # Speed zero invokes the native single-waypoint path. Keep the end
         # waypoint when it carries a pose, even on the first stationary sample.
         replies.append(peer_locomotion(uid, start, position, actor['sequence'], max(speed, 1 if action else 0), heading,
                                        first_tick, next_tick, end_action=action, airborne=True))
-        if phase == 'parachute' and (reset_pose or (action and now>=actor.get('canopy_sent_at',-math.inf)+2)):
-            actor['canopy_cue_at'] = now + self.CANOPY_CUE_DELAY
-        if phase != 'parachute':
-            actor.pop('canopy_cue_at', None)
-        elif now >= actor.get('canopy_cue_at', math.inf):
-            replies.append(peer_parachute_open(uid))
-            actor['canopy_sent_at']=now
-            del actor['canopy_cue_at']
+        if phase == 'gliding' and (reset_pose or phase != previous_phase):
+            actor['glider_cue_at'] = now + self.GLIDER_CUE_DELAY
+        if phase != 'gliding':
+            actor.pop('glider_cue_at', None)
+        elif now >= actor.get('glider_cue_at', math.inf):
+            replies.append(peer_glider_open(uid))
+            del actor['glider_cue_at']
         actor['descent_tick'] = next_tick
         return replies
 
