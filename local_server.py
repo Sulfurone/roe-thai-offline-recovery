@@ -13,6 +13,8 @@ import select
 import socket
 import struct
 import subprocess
+import sys
+from threading import Event, Thread
 import time
 import webbrowser
 from tpdu import FrameReader, auth_info, decrypt, encrypt, frame
@@ -49,6 +51,16 @@ from offline_lobby import MATCH_CANCELLED, NativeLobby, world_with_wardrobe
 WORLD_SEND_BATCH = 4
 
 
+def watch_launcher_input(stop_requested):
+    try:
+        while os.read(sys.stdin.fileno(), 1):
+            pass
+    except OSError:
+        pass
+    finally:
+        stop_requested.set()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--self-position-observer',action='store_true',
@@ -59,6 +71,8 @@ def main():
     parser.add_argument('--launch', action='store_true')
     parser.add_argument('--single-session',action='store_true',
                         help='Exit after the authenticated client disconnects, releasing the local port')
+    parser.add_argument('--stop-on-stdin-close',action='store_true',
+                        help='Stop and release session resources when the desktop launcher exits')
     parser.add_argument('--native-lobby', action='store_true',
                         help='Original lobby mode/wardrobe; defer the team push chain until explicit Start')
     parser.add_argument('--lobby-profile-file', type=Path,
@@ -266,6 +280,10 @@ def main():
     parser.add_argument('--key-hex', default='00' * 16,
                         help='Test session key; not yet established for this client')
     args = parser.parse_args()
+    stop_requested = Event()
+    if args.stop_on_stdin_close:
+        Thread(target=watch_launcher_input,args=(stop_requested,),
+               name='launcher-input',daemon=True).start()
     if (not 0<=args.gameplay_reload_seconds<=60 or (args.gameplay_reload_seconds or args.gameplay_original_reload) and
             not (args.gameplay_prototype and args.gameplay_inventory)):
         parser.error('Timed reload needs prototype/inventory and a finite duration in 0..60 seconds')
@@ -348,6 +366,8 @@ def main():
             parser.error(f'Cannot prepare experimental peers: {error}')
     if args.gameplay_doors and not args.gameplay_prototype:
         parser.error('Door replies require --gameplay-prototype')
+    if stop_requested.is_set():
+        return
     if args.world_populate:
         if not (args.gameplay_prototype and args.gameplay_ground_loot and (args.world_terrain or args.world_client_ground or args.world_client_map)
                 and args.control_vehicle_template) or args.gameplay_world_file:
@@ -379,6 +399,8 @@ def main():
                 parser.error(f'Cannot read population terrain: {error}')
     elif args.world_terrain is not None or args.world_client_ground or args.world_client_map:
         parser.error('World terrain requires --world-populate')
+    if stop_requested.is_set():
+        return
     bot_visibility=None
     if args.world_bot_ai or args.world_throwable_combat:
         if args.world_bot_ai and not args.world_bot_combat:
@@ -623,6 +645,8 @@ def main():
             resources.callback(population_surface.close)
         if getattr(population_surface,'indoor_floors',None) is not None:
             resources.callback(population_surface.indoor_floors.close)
+        if stop_requested.is_set():
+            return
         listener.bind(('127.0.0.1', args.port))
         listener.listen(4)
         listener.settimeout(1)
@@ -660,6 +684,8 @@ def main():
             if args.control_open:
                 webbrowser.open(panel.url)
         if args.launch:
+            if stop_requested.is_set():
+                return
             executable = str(game_client / 'Europa_Client.exe')
             arguments = ['-garena', '-uid=1', '-language=en',
                          f'-server=127.0.0.1:{args.port}']
@@ -673,7 +699,7 @@ def main():
             mailbox = BufferedMailbox(mailbox, control)
             resources.callback(mailbox.close)
         number = 0
-        while time.monotonic() < deadline:
+        while time.monotonic() < deadline and not stop_requested.is_set():
             try:
                 connection, _ = listener.accept()
             except socket.timeout:
@@ -956,7 +982,7 @@ def main():
                     if mailbox is not None:
                         mailbox.publish(control.snapshot())
                 try:
-                    while time.monotonic() < deadline:
+                    while time.monotonic() < deadline and not stop_requested.is_set():
                         if state == 'transport_ready' and lobby_pushes and time.monotonic() >= lobby_pushes[0][0]:
                             _, push_id, push_path = lobby_pushes.pop(0)
                             push_body = scene_push_body(push_id,push_path)
@@ -1111,7 +1137,7 @@ def main():
                         environment_timer=bool(environment_schedules and state=='transport_ready')
                         max_background_seconds=max(max_background_seconds,time.monotonic()-loop_started)
                         if not reader.pending and (gameplay_timers or environment_timer or control is not None
-                                                   or population is not None or lobby_pushes):
+                                                   or population is not None or lobby_pushes or args.stop_on_stdin_close):
                             wait=min(.25,max(0,deadline-time.monotonic()))
                             if pending_world:
                                 wait=min(wait,ServiceCadence.INTERVALS['world_send'])
@@ -1122,6 +1148,8 @@ def main():
                                                       for schedule in environment_schedules)
                                                    - time.monotonic()))
                             readable,_,_=select.select([connection],[],[],wait)
+                            if stop_requested.is_set():
+                                break
                             if not readable:
                                 if gameplay_timers:
                                     send_gameplay_timers()
