@@ -44,6 +44,11 @@ class BotInsertion:
         self.bots = population.bots
         self.rng = random.Random(f'{population.seed}:bot-drops')
         self.unplanned = deque((index, 0) for index in range(self.bots.count))
+        self.squads = self.bots.squads
+        if self.squads:
+            self.unplanned = deque((index, 0) for index in range(3, self.bots.count))
+        self.group_drops = {}
+        self.next_allies_plan = 0.
         self.routes = {}
         self.anchors = None
 
@@ -67,10 +72,19 @@ class BotInsertion:
         return tuple(round(a + (b - a) * fraction) for a, b in zip(self.origin, self.endpoint))
 
     def plan(self):
-        groups = max(1, math.ceil(self.bots.count / 3))
+        groups = max(1, (self.bots.count-3)//4 if self.squads else math.ceil(self.bots.count / 3))
         for _ in range(min(4, len(self.unplanned))):
             index, attempt = self.unplanned.popleft()
-            fraction = .08 + .8 * (index // 3 + .5) / groups
+            group = (index-3)//4 if self.squads else index//3
+            if self.squads and group in self.group_drops:
+                launch,anchor,jump_at=self.group_drops[group]
+                landing=self.nearby_landing(anchor,index%4)
+                if landing is None:
+                    self.unplanned.append((index,attempt+1))
+                    continue
+                self.routes[self.bots.FIRST_UID+index]=Descent(launch,landing,jump_at)
+                continue
+            fraction = .08 + .8 * (group + .5) / groups
             choices = sorted(self.anchors, key=lambda anchor: abs(anchor[0] - fraction))
             share, launch = choices[attempt % len(choices)]
             landing = self.population.choose_spot(launch, self.rng, peer=True,
@@ -81,6 +95,39 @@ class BotInsertion:
             jump_at = self.started + min(self.duration, self.duration * share + self.rng.uniform(0, 1.5))
             launch = self.aircraft_at((jump_at - self.started) / self.duration)
             self.routes[self.bots.FIRST_UID + index] = Descent(launch, landing, jump_at)
+            if self.squads:self.group_drops[group]=(launch,landing,jump_at)
+
+    def nearby_landing(self, anchor, slot):
+        for attempt in range(16):
+            angle=math.tau*(slot/4+attempt/16)
+            distance=500+100*(attempt//4)
+            x,y=round(anchor[0]+distance*math.cos(angle)),round(anchor[1]+distance*math.sin(angle))
+            height=self.population.terrain.height_at(x,y)
+            if height is None or not math.isfinite(height) or height<6499.99:continue
+            point=(x,y,round(height)+5)
+            if abs(point[2]-anchor[2])>1000:continue
+            sight=self.population.peer_visibility
+            if sight is None or sight.walk(point,point) is not None:return point
+        return None
+
+    def plan_allies(self, now):
+        exited=self.game.aircraft_exit_at
+        if not self.squads or exited is None or now<self.next_allies_plan:return
+        self.next_allies_plan=now+.5
+        # Exit follows the human's manual jump or the aircraft end timer.
+        anchor=self.game.player_position
+        height=self.population.terrain.height_at(*anchor[:2])
+        if height is None or height<6499.99:return
+        ground=(*anchor[:2],round(height)+5)
+        for slot in range(3):
+            uid=self.bots.FIRST_UID+slot
+            actor=self.bots.actors.get(uid)
+            if actor is not None and not actor.get('airborne'):continue
+            landing=self.nearby_landing(ground,slot+1)
+            if landing is None:continue
+            old=self.routes.get(uid)
+            launch=old.start if old else self.aircraft_at(min(1,max(0,(exited-self.started)/self.duration)))
+            self.routes[uid]=Descent(launch,landing,exited+slot*.15)
 
     def move_peer(self, uid, descent, now, *, announce=False):
         actor = self.bots.actors[uid]
@@ -124,6 +171,7 @@ class BotInsertion:
         if not self.anchors:
             return []
         self.plan()
+        self.plan_allies(now)
         replies = []
         spectators = self.bots.active.copy()
         for uid, descent in list(self.routes.items()):

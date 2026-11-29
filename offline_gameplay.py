@@ -76,6 +76,7 @@ class OfflineGameplay:
     aircraft_exit_at: float | None = field(default=None,init=False)
     aircraft_route_end: tuple | None = None
     aircraft_continue_route: bool = False
+    aircraft_map_route: bool = False
     opening_glider_body: bytes | None = None
     opening_glider: object = field(default=None,init=False,repr=False)
     landing_height: object = field(default=None,repr=False)
@@ -336,6 +337,9 @@ class OfflineGameplay:
                 self.route_started=now
                 self.route_next=self.route_started
                 replies.append((0x6564,self.aircraft_move(self.vehicle_position)))
+                if self.aircraft_map_route and self.aircraft_route_end is not None:
+                    from offline_motion import aircraft_route_notice
+                    replies.append(aircraft_route_notice(self.route_origin,self.aircraft_route_end))
                 if self.opening_airdrop:
                     self.jump_enable_deadline=self.route_started+3
                     self.exit_deadline=self.route_started+self.auto_exit_after

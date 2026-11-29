@@ -76,6 +76,7 @@ class BotRoster:
         self.zones = None
         self.encounter_at = None
         self.encounter_position = None
+        self.squads = None
         outfit_random = random.Random()
         self.outfits = {}
         for index in range(count):
@@ -85,6 +86,9 @@ class BotRoster:
 
     def visible(self,uid):
         return uid in (self.active if self.streamed else self.actors)
+
+    def same_team(self, first, second):
+        return self.squads is not None and self.squads.same_team(first, second)
 
     def active_actors(self):
         if self.streamed:
@@ -154,7 +158,8 @@ class BotRoster:
                      if math.dist((width*x/8,width*y/8),position[:2])>24000]
             rng.shuffle(sectors)
             self.placement_anchors=[position]*min(3,self.count)
-            self.placement_anchors.extend(sectors[i//3%len(sectors)] if sectors else position
+            group_size=4 if self.squads else 3
+            self.placement_anchors.extend(sectors[i//group_size%len(sectors)] if sectors else position
                                           for i in range(self.count-len(self.placement_anchors)))
             self.pending_placements=deque(range(self.count))
             self.encounter_at=now+90
@@ -205,6 +210,7 @@ class BotRoster:
         return [hp.packet(uid)]+([death_packet(uid)] if not hp.current else [])
 
     def damage(self,uid,amount,*,killer=None,weapon=None,headshot=False):
+        if killer is not None and self.same_team(uid, killer):return []
         hp=self.vitals.get(uid)
         if hp is None or not hp.current or self.actors.get(uid, {}).get('airborne'):return []
         if not hp.damage(amount):return []

@@ -10,10 +10,11 @@ class LocalRoundResult:
         if game is None or bots is None or not 1<=bots.count<=BotRoster.MAX_COUNT:
             raise ValueError('A round requires the player and a bounded bot roster')
         self.game,self.bots=game,bots
+        self.squads=getattr(bots,'squads',None)
         self.state='waiting'
         self.participants=None
         self.placement=None
-        self.size=bots.count+1
+        self.size=len(set(self.squads.teams.values())) if self.squads else bots.count+1
         self.started_at=None
         self.survival_seconds=0
 
@@ -22,6 +23,18 @@ class LocalRoundResult:
         if not self.game.actor_ready:return False
         now=time.monotonic()
         if self.started_at is None:self.started_at=now
+        if self.squads:
+            if self.participants is None:
+                if len(self.bots.actors)!=self.bots.count:return False
+                self.participants=frozenset(self.bots.actors)
+                self.state='playing'
+            if any(uid not in self.bots.vitals for uid in self.participants):return False
+            alive_teams={team for uid,team in self.squads.teams.items() if self.squads.alive(uid)}
+            if 1 in alive_teams and len(alive_teams)>1:return False
+            self.state='won' if 1 in alive_teams else 'lost'
+            self.placement=1 if self.state=='won' else len(alive_teams)+1
+            self.survival_seconds=int(now-self.started_at)
+            return True
         if not self.game.vitals.current:
             self.state='lost'
             # Roster slots without an actor yet are still in the match.
@@ -54,7 +67,7 @@ class LocalRoundResult:
                         + struct.pack('>QIBIII', 0, 1, 0, 0, 0, 15))
             replies.append((0x106e, terminal))
         # This build reads separate rank/total pairs for solo and team mode.
-        # The offline roster has one human with no allies in either mode.
+        # Squad mode reports team placement and team count.
         outcome = (struct.pack('>QQI', room_uid, self.game.actor_uid, len(name)) + name
                    + struct.pack('>6I2Q4IB', self.placement, self.size,
                                  self.placement, self.size, kills, 0, 0, 0,

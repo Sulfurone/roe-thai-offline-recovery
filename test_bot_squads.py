@@ -1,0 +1,203 @@
+import math
+import struct
+import unittest
+from unittest.mock import patch
+
+from control_actions import ControlSession
+from offline_bot_ai import BotAI
+from offline_bot_descent import BotInsertion
+from offline_bot_squads import BotSquads
+from offline_combat import BotCombat, Shot
+from offline_gameplay import OfflineGameplay
+from offline_motion import aircraft_route_notice
+from offline_population import WorldPopulation
+from offline_round_result import LocalRoundResult
+from offline_visibility import StaticVisibility
+from test_bot_descent import Flat, roster
+
+
+def setup(count=7):
+    game=OfflineGameplay()
+    game.actor_ready=True
+    game.player_position=(120000,120000,6505)
+    game.accept_self_position(game.player_position,100)
+    bots=roster(count)
+    squads=BotSquads(game,bots)
+    population=WorldPopulation(ControlSession(game),Flat(),bots=bots)
+    visibility=StaticVisibility(population.terrain,[])
+    ai=BotAI(game,bots,population,visibility)
+    ai.WARMUP=ai.EQUIP_DELAY=0
+    for index,uid in enumerate(bots.vitals):
+        point=(120000+index*400,121000,6505)
+        bots.actors[uid]=dict(position=point,origin=point,created=0,landed_at=0,sequence=1)
+        bots.active.add(uid)
+    return game,bots,squads,ai,population
+
+
+class SquadTests(unittest.TestCase):
+    def test_full_match_is_one_human_three_allies_and_fifteen_enemy_squads(self):
+        game,bots,squads,_,_=setup(63)
+        self.assertEqual(len(set(squads.teams.values())),16)
+        self.assertEqual(squads.members(game.actor_uid),
+                         (game.actor_uid,*range(bots.FIRST_UID,bots.FIRST_UID+3)))
+        for team in set(squads.teams.values()):
+            self.assertEqual(list(squads.teams.values()).count(team),4)
+        with self.assertRaises(ValueError):BotSquads(game,roster(6))
+
+    def test_damage_rejects_friends_but_preserves_enemy_and_zone_damage(self):
+        game,bots,squads,ai,_=setup()
+        ally=bots.FIRST_UID; enemy=ally+3
+        self.assertEqual(bots.damage(ally,1000,killer=game.actor_uid,weapon=50001),[])
+        self.assertEqual(ai.damage_player(ally,game.player_position),[])
+        self.assertEqual(ai.damage_rival(enemy,enemy+1,10201),[])
+        self.assertEqual(bots.vitals[ally].current,1000)
+        bots.damage(enemy,100,killer=ally,weapon=10201)
+        self.assertEqual(bots.vitals[enemy].current,900)
+        bots.damage(ally,25)
+        self.assertEqual(bots.vitals[ally].current,975)
+
+    def test_friendly_collision_consumes_the_shot_without_hit_or_kill_feedback(self):
+        game,bots,_,_,_=setup()
+        combat=BotCombat(game,bots)
+        ally=bots.FIRST_UID
+        point=bots.actors[ally]['position']
+        shot=Shot(100,game.player_position,point,10201,1)
+        combat.shots.append(shot)
+        self.assertEqual(combat.apply_hit(shot,ally,point,point,2,source='test'),[])
+        self.assertFalse(combat.shots)
+        self.assertEqual(bots.vitals[ally].current,1000)
+        self.assertEqual(combat.last_event['reason'],'friendly_fire')
+
+    def test_rival_selection_excludes_all_teammates(self):
+        _,bots,_,ai,_=setup()
+        enemy=bots.FIRST_UID+3
+        point=bots.actors[enemy]['position']
+        origin=(*point[:2],point[2]+150)
+        for _ in range(5):
+            rival=ai.find_rival(enemy,point,origin,100)
+            self.assertFalse(bots.same_team(enemy,rival))
+        for uid in range(bots.FIRST_UID,bots.FIRST_UID+3):bots.vitals[uid].current=0
+        self.assertIsNone(ai.find_rival(enemy,point,origin,100))
+
+    def test_allies_do_not_choose_the_human_and_follow_without_teleporting(self):
+        game,bots,_,ai,_=setup()
+        ally=bots.FIRST_UID
+        for uid in range(ally+3,ally+7):bots.vitals[uid].current=0
+        start=(125000,120000,6505)
+        bots.actors[ally].update(position=start,origin=start)
+        ai.tick(100)
+        game.accept_self_position(game.player_position,100.5)
+        packets=ai.tick(100.5)
+        self.assertIsNone(ai.brains[ally].opponent)
+        self.assertEqual(ai.brains[ally].phase,'follow_squad')
+        moved=math.dist(start,bots.actors[ally]['position'])
+        self.assertGreater(moved,0)
+        self.assertLessEqual(moved,ai.RUN_SPEED*.5+1)
+        self.assertTrue(any(mid==0x25 for mid,_ in packets))
+
+    def test_only_fresh_observations_are_shared_and_friends_cannot_be_reported(self):
+        game,bots,squads,_,_=setup()
+        ally=bots.FIRST_UID; enemy=ally+3
+        squads.report(ally,game.actor_uid,game.player_position,100)
+        self.assertIsNone(squads.contact(ally+1,101))
+        seen=bots.actors[enemy]['position']
+        squads.report(ally,enemy,seen,100)
+        bots.actors[enemy]['position']=(200000,200000,6505)
+        self.assertEqual(squads.contact(ally+1,101),(100,enemy,seen))
+        self.assertIsNone(squads.contact(ally+1,109))
+        self.assertIsNone(squads.contact(enemy,101))
+        squads.report(ally,enemy,seen,110)
+        bots.vitals[enemy].current=0
+        self.assertIsNone(squads.contact(ally,111))
+
+    def test_squad_promotes_a_surviving_leader_and_human_allies_stay_grouped(self):
+        game,bots,squads,_,_=setup()
+        enemy=bots.FIRST_UID+3
+        self.assertEqual(squads.leader(enemy+2),enemy)
+        bots.vitals[enemy].current=0
+        self.assertEqual(squads.leader(enemy+2),enemy+1)
+        game.vitals.current=0
+        self.assertEqual(squads.leader(bots.FIRST_UID+2),bots.FIRST_UID)
+
+    def test_human_death_does_not_end_round_while_allies_survive(self):
+        game,bots,_,_,_=setup()
+        result=LocalRoundResult(game,bots)
+        game.vitals.current=0
+        self.assertFalse(result.tick())
+        for uid in range(bots.FIRST_UID+3,bots.FIRST_UID+7):bots.vitals[uid].current=0
+        self.assertTrue(result.tick())
+        self.assertEqual((result.state,result.placement,result.size),('won',1,2))
+
+    def test_loss_and_rank_count_teams_instead_of_individual_bots(self):
+        game,bots,_,_,_=setup(63)
+        result=LocalRoundResult(game,bots)
+        game.vitals.current=0
+        for uid in range(bots.FIRST_UID,bots.FIRST_UID+3):bots.vitals[uid].current=0
+        self.assertTrue(result.tick())
+        self.assertEqual((result.state,result.placement,result.size),('lost',16,16))
+
+    def test_snapshot_includes_real_uid_names_health_and_positions_at_bounded_rate(self):
+        game,bots,squads,_,_=setup()
+        squads.player_name=b'Local\0'
+        ally=bots.FIRST_UID
+        bots.vitals[ally].current=765
+        messages=squads.tick(100)
+        self.assertEqual([mid for mid,_ in messages],[0xd70])
+        self.assertEqual(squads.tick(100.1),[])
+        self.assertTrue(squads.tick(100.5))
+        body=messages[0][1]
+        self.assertEqual(struct.unpack_from('>I',body)[0],4)
+        offset=4
+        for uid in squads.members(game.actor_uid):
+            actor,length=struct.unpack_from('>QI',body,offset)
+            self.assertEqual(actor,uid)
+            offset+=12
+            self.assertTrue(body[offset:offset+length].endswith(b'\0'))
+            offset+=length
+            self.assertEqual(struct.unpack_from('>3i',body,offset),squads.position(uid))
+            health=struct.unpack_from('>I',body,offset+17)[0]
+            self.assertEqual(health,765 if uid==ally else 1000)
+            offset+=65
+        self.assertEqual(struct.unpack_from('>Q',body,offset)[0],1)
+        self.assertEqual(len(body),offset+8)
+
+    def test_squads_drop_together_and_allies_wait_for_the_human_jump(self):
+        game=OfflineGameplay(vehicle_config=4,aircraft_continue_route=True,
+                             aircraft_route_end=(409400,204800,75000),aircraft_route_speed=5000)
+        bots=roster(63);BotSquads(game,bots)
+        population=WorldPopulation(ControlSession(game),Flat(),bots=bots)
+        insertion=population.insertion
+        game.route_origin=(200,204800,75000);game.route_started=100
+        game.player_position=game.route_origin;game.seated=True
+        insertion.start()
+        for _ in range(20):insertion.plan()
+        self.assertEqual(len(insertion.routes),60)
+        self.assertNotIn(bots.FIRST_UID,insertion.routes)
+        for first in range(bots.FIRST_UID+3,bots.FIRST_UID+63,4):
+            drops=[insertion.routes[first+i] for i in range(4)]
+            self.assertEqual(len({drop.jump_at for drop in drops}),1)
+            self.assertTrue(all(math.dist(drop.landing,drops[0].landing)<1600 for drop in drops))
+        game.seated=False;game.aircraft_exit_at=112
+        game.player_position=(60200,204800,60000)
+        insertion.plan_allies(112)
+        self.assertEqual(len(insertion.routes),63)
+        self.assertEqual(insertion.routes[bots.FIRST_UID].start,game.route_position_at(12))
+        self.assertEqual(insertion.routes[bots.FIRST_UID].jump_at,112)
+
+    def test_opening_sends_complete_route_without_changing_short_movement_targets(self):
+        origin=(409400,45262,75000);end=(200,388621,75000)
+        game=OfflineGameplay(vehicle_config=4,aircraft_continue_route=True,aircraft_map_route=True,
+                             aircraft_route_end=end,aircraft_route_speed=5000)
+        game.vehicle_position=origin
+        packets=game.board(now=100)
+        notice=next(body for mid,body in packets if mid==0x4a6)
+        self.assertEqual(struct.unpack('>3iB3iB',notice),(*origin,0,*end,0))
+        self.assertFalse(game.board(now=101))
+        game.actor_ready=True
+        targets=[struct.unpack_from('>3i',body,8) for mid,body in game.tick(100.25) if mid==0x6563]
+        self.assertTrue(targets)
+        self.assertLess(math.dist(origin,targets[0]),5000)
+        with self.assertRaises(ValueError):aircraft_route_notice(origin,origin)
+
+
+if __name__=='__main__':unittest.main()

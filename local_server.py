@@ -168,6 +168,8 @@ def main():
                         help='Send the original Thai outcome messages with the local match result')
     parser.add_argument('--world-bot-ai',action='store_true',
                         help='Experimental local perception/chase/fire; requires explicit combat and static bounds')
+    parser.add_argument('--world-bot-squads',action='store_true',
+                        help='Three human allies; remaining bots form squads of four')
     parser.add_argument('--world-bot-mode',choices=('target','patrol','combat'),default='combat',
                         help='Initial local bot mode; the native overlay can change it in-session')
     parser.add_argument('--world-throwable-combat',action='store_true',
@@ -352,6 +354,8 @@ def main():
     bot_profile=None
     if args.world_bot_start_delay < 0:
         parser.error('--world-bot-start-delay must be nonnegative')
+    if args.world_bot_squads and (not args.world_bot_ai or args.world_bots<3 or (args.world_bots-3)%4):
+        parser.error('--world-bot-squads requires bot AI, three allies and complete enemy squads of four')
     if args.world_survivor_status and not (args.gameplay_prototype and args.gameplay_vitals and args.world_bots):
         parser.error('--world-survivor-status requires prototype, vitals and an explicit local bot roster')
     if args.world_round_result and not (args.gameplay_prototype and args.gameplay_vitals and args.world_bots):
@@ -791,6 +795,7 @@ def main():
                         opening_airdrop=args.gameplay_opening_airdrop,
                         opening_glider_body=opening_glider_body,landing_height=landing_height,
                         aircraft_route_end=aircraft_end,aircraft_continue_route=args.gameplay_random_aircraft_route,
+                        aircraft_map_route=args.gameplay_random_aircraft_route,
                         vehicle_config=args.gameplay_vehicle_config,
                         actor_uid=TYPED_ACTOR_UID if args.gameplay_typed_uids else ACTOR_UID,
                         vehicle_uid=TYPED_VEHICLE_UID if args.gameplay_typed_uids else JEEP_UID,
@@ -801,6 +806,15 @@ def main():
                         client_boarding=args.control_client_boarding,
                         exit_visibility=bot_visibility) if control or args.world_populate else None
                     bots=BotRoster(bot_profile,args.world_bots) if bot_profile is not None else None
+                    if args.world_bot_squads:
+                        from offline_bot_squads import BotSquads
+                        squads=BotSquads(gameplay,bots)
+                        if native_result_name is not None:squads.player_name=native_result_name
+                        elif team_body is not None:
+                            length=struct.unpack_from('>I',team_body,40)[0]
+                            squads.player_name=team_body[44:44+length]
+                        emit('bot_squads_ready',teams=len(set(squads.teams.values())),
+                             allies=list(squads.members(gameplay.actor_uid))[1:])
                     combat=BotCombat(gameplay,bots,bot_visibility) if args.world_bot_combat else None
                     population = WorldPopulation(control_session,population_surface,world_seed,bots=bots,
                         clusters=args.world_loot_clusters,vehicle_clusters=args.world_vehicle_clusters,
@@ -910,6 +924,7 @@ def main():
                              diagnostic=('initial life state' if response_id==0x1069
                                          else 'inventory self-test' if response_id in (0x3e82,0x3e81,0x4a0)
                                          else 'aircraft route update' if response_id==0x6563
+                                         else 'opening route notice' if response_id==0x4a6
                                          else 'automatic boarding' if response_id==0x6542
                                          else 'jump enabled' if response_id==0x6565
                                          else 'glider spawn' if response_id==0x654b else 'automatic exit'),
@@ -917,6 +932,7 @@ def main():
                              inventory_stage=gameplay.inventory_test_stage,
                              deployment_phase=gameplay.deployment_phase)
                 def send_environment_timers():
+                    if lobby is not None and not loaded_pushes_sent:return
                     if environment is None:
                         packet=None
                     else:
@@ -1345,11 +1361,13 @@ def main():
                                              magazine=gameplay.magazine,reserve=gameplay.reserve)
                                 except OSError as error:
                                     emit('gameplay_state_save_error',error=str(error))
-                            if environment is not None and environment.observe(message_id,application[26:]):
+                            if (environment is not None and (lobby is None or loaded_pushes_sent)
+                                    and environment.observe(message_id,application[26:])):
                                 emit('environment_clock_armed',hour=args.environment_hour,
                                      trigger='player-ready',ready_delay=args.environment_ready_delay,
                                      position_reports=environment.position_reports)
-                            if weather is not None and weather.observe(message_id,application[26:]):
+                            if (weather is not None and (lobby is None or loaded_pushes_sent)
+                                    and weather.observe(message_id,application[26:])):
                                 emit('environment_weather_armed',weather_id=args.environment_weather,
                                      transition_seconds=args.environment_weather_transition,
                                      trigger='player-ready',

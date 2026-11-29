@@ -258,8 +258,11 @@ class MatchControls:
         label=self.word(('最近车辆','Nearest vehicle') if key=='vehicles' else ('最近人机','Nearest bot'))
         detail=f'{label} · {distance**.5/100:.0f} m · X {px/100:.0f} / Y {py/100:.0f}'
         if key=='peers':
+            if nearest.get('teammate'):detail+=' · '+self.word(('队友','Teammate'))
             phases={'loot':('搜补物资','Looting'),'heal':('使用药品','Healing'),
-                    'seek_cover':('寻找掩体','Seeking cover')}
+                    'seek_cover':('寻找掩体','Seeking cover'),
+                    'follow_squad':('跟随队伍','Following squad'),
+                    'squad_search':('配合队友搜索','Squad search')}
             phase=phases.get(nearest.get('phase'))
             if phase is not None:detail+=' · '+self.word(phase)
         return detail

@@ -8,3 +8,5 @@ The project implementation and documentation are released under the MIT license 
 - [Luigi Auriemma's dzs_qq.bms](https://aluigi.altervista.org/bms/dzs_qq.bms): consulted for archive format research; the external script is not distributed here.
 
 These references do not grant rights to the original game or its assets. Other dependencies are installed separately and retain their respective licenses.
+
+- [H4TIUX/PUBG2019PS_](https://github.com/H4TIUX/PUBG2019PS_) and [w813117438/pubg-2017-offline-server](https://github.com/w813117438/pubg-2017-offline-server), AGPL-3.0: consulted for bot team allocation, approach angles and survival behavior concepts. No upstream C++ implementation is included. The local Python squad controller and ROE protocol adapters are implemented in this project.

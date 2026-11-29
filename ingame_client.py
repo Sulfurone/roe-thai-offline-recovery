@@ -37,7 +37,8 @@ def bot_hint(state):
     phases={'descending':'空中下降','preparing':'准备','waiting':'等待','target':'静止靶','patrol':'步行巡逻','patrol_run':'跑步巡逻',
             'search':'搜索','investigate':'查看枪声','zone_run':'跑向安全区',
             'aim':'瞄准','chase':'追击','cooldown':'射击间隔','reload':'换弹','empty':'弹尽','dead':'已死亡',
-            'loot':'搜补物资','heal':'使用药品','seek_cover':'寻找掩体'}
+            'loot':'搜补物资','heal':'使用药品','seek_cover':'寻找掩体',
+            'follow_squad':'跟随队伍','squad_search':'配合队友搜索'}
     modes={'target':'静止练习靶','patrol':'巡逻（不反击）','combat':'对战'}
     result='当前模式：'+modes.get(state.get('bot_mode'),'等待同步')
     try:
@@ -51,7 +52,8 @@ def bot_hint(state):
             p=row['position'];hp=row['hp']
             if len(p)!=3 or any(type(v) is not int or abs(v)>=2000000 for v in p) or type(hp) is not int or not 0<=hp<=1000:
                 raise ValueError('Invalid bot status')
-            result+=f'\n{str(row["name"])[:32]}  HP {hp}  '+phases.get(row.get('phase'),'准备')
+            label='队友 ' if row.get('teammate') else ''
+            result+=f'\n{label}{str(row["name"])[:32]}  HP {hp}  '+phases.get(row.get('phase'),'准备')
             result+=f'\nX {p[0]/100:.1f}，Y {p[1]/100:.1f}'
         return result
     except (TypeError,KeyError,ValueError):return result+'\n状态暂不可用'

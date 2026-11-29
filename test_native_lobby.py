@@ -234,15 +234,18 @@ class NativeLobbyTests(unittest.TestCase):
                 spawn = struct.pack('>Q', JEEP_UID) + plane_body()[8:]
                 plane.write_bytes(spawn)
                 argv.extend(['--gameplay-vehicle-config', '4', '--gameplay-auto-seat',
+                             '--environment-hour', '12', '--environment-ready-delay', '30',
+                             '--world-time-tail-bytes', '18',
                              '--push-after-map-load', f'0x654b:{plane}'])
             errors = queue.Queue()
+            captured = io.StringIO()
             def serve():
                 try:
                     local_server.main()
                 except BaseException as error:
                     errors.put(error)
             with patch.object(local_server, '__file__', str(root / 'recovery/local_server.py')), \
-                    patch('sys.argv', argv), contextlib.redirect_stdout(io.StringIO()):
+                    patch('sys.argv', argv), contextlib.redirect_stdout(captured):
                 thread = threading.Thread(target=serve, daemon=True)
                 thread.start()
                 try:
@@ -272,8 +275,15 @@ class NativeLobbyTests(unittest.TestCase):
                             packet = decrypt(cipher, bytes(16))
                             return struct.unpack_from('>H', packet, 4)[0], packet[10:]
                         send(0x02e4, b'')
-                        self.assertEqual(receive(), (0x02ef, world_with_wardrobe(
-                            world.read_bytes(), NativeLobby(team_template(), profile).inventory.worn_clothes())))
+                        world_message,world_body=receive()
+                        expected_world=world_with_wardrobe(
+                            world.read_bytes(), NativeLobby(team_template(), profile).inventory.worn_clothes())
+                        self.assertEqual(world_message,0x02ef)
+                        if flight_rematch:
+                            # Daytime sets the validated epoch in the native
+                            # 18-byte login tail; wardrobe bytes stay exact.
+                            self.assertEqual(world_body[:-18],expected_world[:-18])
+                        else:self.assertEqual(world_body,expected_world)
                         send(0x702f, b'\0')
                         self.assertEqual(receive()[0], 0x7030)
                         if native_lobby:
@@ -314,6 +324,9 @@ class NativeLobbyTests(unittest.TestCase):
                             send(0x702f, b'\0')
                             self.assertEqual(receive()[0], 0x7030)
                             send(0x02dd, struct.pack('>QII', 2, 0, 0))
+                            # A queued position from the old world must not
+                            # arm the next world's clock while in the lobby.
+                            send(0x002a, struct.pack('>I3i', 1, 325800, 271700, 6501))
                             send(0x702f, b'\0')
                             self.assertEqual(receive()[0], 0x7030)
                             self.assertEqual(receive(), (0x6e2c, bytes(4)))
@@ -339,6 +352,12 @@ class NativeLobbyTests(unittest.TestCase):
                 self.assertFalse(thread.is_alive())
                 if not errors.empty():
                     raise errors.get()
+                if flight_rematch:
+                    events=[json.loads(line) for line in captured.getvalue().splitlines()]
+                    reset=next(i for i,event in enumerate(events) if event['event']=='native_lobby_round_reset')
+                    next_map=next(i for i,event in enumerate(events) if i>reset and event['event']=='map_loaded_push_sent')
+                    self.assertFalse(any(event['event'] in ('environment_clock_armed','environment_clock_sent')
+                                         for event in events[reset:next_map]))
 
 
 if __name__ == '__main__':

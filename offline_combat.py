@@ -288,6 +288,9 @@ class BotCombat:
 
     def apply_hit(self,shot,uid,foot,impact,part,*,source,sequence=None):
         self.shots.remove(shot)
+        if self.bots.same_team(uid, self.game.actor_uid):
+            self.last_event=dict(accepted=False,reason='friendly_fire',target_uid=uid,source=source)
+            return []
         hp=self.bots.vitals[uid]
         before=hp.current
         headshot=(impact[2]-foot[2]>=105 if self.bots.actors[uid].get('crouched')
