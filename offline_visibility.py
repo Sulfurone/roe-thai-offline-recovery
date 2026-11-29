@@ -89,8 +89,18 @@ class StaticVisibility:
         if (len(start)!=3 or len(end)!=3 or not 0<=padding<=100
                 or any(not math.isfinite(v) or abs(v)>=2000000 for v in (*start,*end))
                 or math.dist(start,end)>100000):return False
+        if not self.geometry_clear(start,end,padding,mode,self.candidates(start,end,padding)):
+            return False
+        steps=max(1,math.ceil(math.dist(start,end)/100))
+        for i in range(steps+1):
+            point=tuple(a+(b-a)*i/steps for a,b in zip(start,end))
+            height=self.terrain.height_at(*point[:2])
+            if height is None or not math.isfinite(height) or point[2]<=height+5:return False
+        return True
+
+    def geometry_clear(self,start,end,padding,mode,bounds):
         if self.doors is not None and self.doors.blocks(start,end,padding,mode):return False
-        for bound in self.candidates(start,end,padding):
+        for bound in bounds:
             x,y,z,radius=bound
             if self.distance_to_segment((x,y,z),start,end)>radius+padding:continue
             if self.assets is None:return False
@@ -102,11 +112,6 @@ class StaticVisibility:
                 if model is None:return False
                 a,b=instance.local_ray(start,end)
                 if model.blocks(a,b,padding/instance.scale,mode):return False
-        steps=max(1,math.ceil(math.dist(start,end)/100))
-        for i in range(steps+1):
-            point=tuple(a+(b-a)*i/steps for a,b in zip(start,end))
-            height=self.terrain.height_at(*point[:2])
-            if height is None or not math.isfinite(height) or point[2]<=height+5:return False
         return True
 
     def walk(self,start,end):
@@ -114,12 +119,18 @@ class StaticVisibility:
                 or math.dist(start,end)>2500):return None
         distance=math.dist(start[:2],end[:2])
         steps=max(1,math.ceil(distance/50))
+        padding=35
+        start_xy,end_xy=(*start[:2],0),(*end[:2],0)
+        # A vertical body sample cannot hit a bound beyond the entire walk's
+        # horizontal sweep. Screen those once before testing each sample.
+        bounds=[bound for bound in self.candidates(start,end,padding)
+                if self.distance_to_segment((*bound[:2],0),start_xy,end_xy)<=bound[3]+padding]
         previous=start[2]
         for i in range(steps+1):
             x,y=(a+(b-a)*i/steps for a,b in zip(start[:2],end[:2]))
             height=self.terrain.height_at(x,y)
             if height is None or not math.isfinite(height) or height<6500 or abs(height+5-previous)>50:return None
             a,b=(x,y,height+40),(x,y,height+140)
-            if not self.clear(a,b,35):return None
+            if abs(b[2])>=2000000 or not self.geometry_clear(a,b,padding,'solid',bounds):return None
             previous=height+5
         return round(end[0]),round(end[1]),round(previous)

@@ -3,6 +3,7 @@ import json
 import math
 import struct
 import sys
+from types import SimpleNamespace
 
 from native_codec_probe import NativeCodec, ROOT
 from unicorn import UC_HOOK_CODE
@@ -185,6 +186,33 @@ def main():
                 frames+=1
         steady_frames[speed]=frames-startup_frames
 
+    # Exercise production tick placement with packets spaced 50–150 ms apart.
+    codec.invoke(0x13353c0,timeline,[])
+    put(timeline,motion)
+    uc.mem_write(clock,bytes(0x98))
+    mover=BotAI.__new__(BotAI)
+    mover.motion_epoch=-99*PEER_TICK_MS/1000
+    mover.bots=SimpleNamespace(keep_loaded=True)
+    sync_clock(100)
+    position=(100000,200000,7000)
+    peer={'sequence':500}
+    frame=last_frame=0
+    for i in range(36):
+        mover.previous_tick=frame/60
+        following=(position[0]+round((frame-last_frame)*BotAI.RUN_SPEED/60),*position[1:])
+        deliver(0x1278350,*mover.ground_motion(uid,peer,position,following,BotAI.RUN_SPEED))
+        position=following
+        last_frame=frame
+        for _ in range((3,7,5,9)[i%4]):
+            codec.invoke(0xd54ef0,clock,[frame_time])
+            codec.invoke(0x13358d0,timeline,[])
+            codec.invoke(0x1335e40,timeline,[frame_time])
+            forward=struct.unpack('<f',uc.mem_read(motion+0x1f8,4))[0]
+            if frame>=startup_frames and abs(forward-BotAI.RUN_SPEED)>.01:
+                raise ValueError(f'Buffered bot running stalls at render frame {frame}: {forward}')
+            frame+=1
+    buffered_frames=frame-startup_frames
+
     # The aircraft exit action calls the actor's native glider binding.
     # The separate glider cue below opens the glider on the peer model.
     put(actor_vtable+0x17c,0xe6de50)
@@ -317,7 +345,8 @@ def main():
 
     report=dict(passed=True,waypoints=points,facing=facing,stationary_aim_facing=turned[0],walking_parameters=walking_parameters,
                 idle_parameters=idle_parameters,steady_walking_frames=steady_frames[BotAI.WALK_SPEED],
-                steady_running_frames=steady_frames[BotAI.RUN_SPEED],running_speed=BotAI.RUN_SPEED,
+                steady_running_frames=steady_frames[BotAI.RUN_SPEED],buffered_running_frames=buffered_frames,
+                running_speed=BotAI.RUN_SPEED,
                 tick_ms=PEER_TICK_MS,stance_actions=stance_actions,remote_glider_cue=True,
                 remote_aircraft_exit=True,native_glider_config=factory_calls[0][1],
                 timeline_old_descent=old_descent,timeline_descent=played_descent,

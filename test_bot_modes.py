@@ -10,11 +10,86 @@ from unittest.mock import patch
 from test_bot_ai import setup
 from control_actions import ControlSession
 from offline_control import ControlHub,validate_command
+from offline_bot_navigation import ZoneDetour, ZoneNavigation
 from ingame_bridge import IngameMailbox
 from ingame_client import MailboxClient,bot_hint
 
 
 class BotModeTests(unittest.TestCase):
+    def test_full_roster_migrates_and_keeps_nearby_motion_buffered(self):
+        from test_bot_squads import setup as squad_setup
+        game,bots,_,ai,_=squad_setup(63)
+        bots.keep_loaded=True
+        near=bots.FIRST_UID
+        far=near+9
+        for uid,actor in bots.actors.items():
+            x=120000 if uid==near else 185000
+            actor['position']=actor['origin']=(x,121000,6505)
+        zone=SimpleNamespace(x=240000,y=121000,radius=190000)
+        bots.zones=SimpleNamespace(migration_target=lambda now:zone)
+        ai.tick(100)
+        previous_end=None
+        for now in (100.05,100.13,100.20,100.37,100.45,100.64,100.7,100.79,100.86,101.01):
+            packets=ai.tick(now)
+            body=next(body for mid,body in packets if mid==0x25 and struct.unpack_from('>Q',body)[0]==near)
+            first=struct.unpack_from('>I',body,24)[0]
+            end=struct.unpack_from('>I',body,37)[0]
+            if previous_end is not None:
+                self.assertEqual(first,previous_end)
+            previous_end=end
+            self.assertGreater(end,ai.motion_tick(now))
+        self.assertGreater(bots.actors[near]['position'][0],120600)
+        self.assertGreater(bots.actors[far]['position'][0],185600)
+        self.assertEqual(ai.detailed,{near})
+
+    def test_shared_circle_route_goes_around_a_water_barrier(self):
+        # A direct path to the circle crosses water; the north end is dry.
+        class Barrier:
+            width=32000
+            def height_at(self,x,y):
+                return 5000 if 12800<=x<19200 and y<22400 else 6500
+
+        navigation=ZoneNavigation(Barrier())
+        start=(8000,11200,6505)
+        target=(27200,11200,6505)
+        navigation.prepare(target[:2])
+        for _ in range(100):
+            navigation.advance()
+            if not navigation.frontier:break
+        point=start
+        route=[]
+        while point!=target:
+            point=navigation.waypoint(point,target)
+            self.assertNotIn(point,route)
+            route.append(point)
+        self.assertTrue(any(y>=22400 for _,y,_ in route))
+        self.assertTrue(all(Barrier().height_at(x,y)==6500 for x,y,_ in route))
+        blocked={(navigation.node(*start[:2]),navigation.node(*route[0][:2]))}
+        alternative=navigation.waypoint(start,target,blocked)
+        self.assertNotEqual(alternative,route[0])
+        self.assertNotEqual(alternative,target)
+
+    def test_circle_detour_resumes_search_and_navigates_around_a_long_wall(self):
+        def walk(start,end):
+            for i in range(9):
+                x,y=(a+(b-a)*i/8 for a,b in zip(start[:2],end[:2]))
+                if 10700<=x<11000 and abs(y-10000)<1550:
+                    return None
+            return end
+
+        visibility=SimpleNamespace(walk=walk)
+        start=(10000,10000,6505)
+        target=(15000,10000,6505)
+        search=ZoneDetour(start,target)
+        self.assertIsNone(search.advance(visibility))
+        for _ in range(500):
+            route=search.advance(visibility)
+            if route is not None:break
+        self.assertTrue(route)
+        self.assertGreater(route[-1][0],11000)
+        self.assertTrue(any(abs(y-10000)>=1550 for _,y,_ in route))
+        self.assertTrue(all(walk(a,b) for a,b in zip([start]+route,route)))
+
     def test_active_combat_bot_runs_toward_next_circle(self):
         game,bots,ai,uid=setup()
         actor=bots.actors[uid]

@@ -16,7 +16,7 @@ from offline_peer_messages import ACTOR_DOWNED, ACTOR_RESCUE, actor_status, peer
 from offline_armour import absorb_bullet,local_region
 from offline_bot_driving import BotDriving
 from offline_bot_inventory import BotInventory
-from offline_bot_navigation import local_route
+from offline_bot_navigation import ZoneDetour, ZoneNavigation, local_route
 from offline_inventory import WEAPON_TEMPLATE
 from offline_items import SPAWNABLE_EXTRA_ITEMS
 from offline_medicine import MEDICINES
@@ -110,6 +110,8 @@ class Brain:
     route_goal:tuple|None=None
     route_at:float=0
     blocked_since:float|None=None
+    zone_detour:ZoneDetour|None=None
+    blocked_zone_edges:set=field(default_factory=set)
 
 
 @dataclass
@@ -125,6 +127,9 @@ class RescueSmoke:
 
 class BotAI:
     ACTIVE_SLICE_SECONDS=.012
+    DETAIL_RANGE=17000
+    DETAIL_LIMIT=8
+    MOTION_LEAD_TICKS=6
     WARMUP=8.
     EQUIP_DELAY=1.
     AIM_SECONDS=.8
@@ -176,6 +181,9 @@ class BotAI:
         self.active_cursor = 0
         self.actor_updates = {}
         self.zone_update_at = 0.
+        self.zone_navigation = (ZoneNavigation(population.terrain) if bots.keep_loaded
+                                and getattr(population.terrain,'width',0) else None)
+        self.detailed = None
         self.navigation_available = True
         self.rescue_smokes = {}
         self.smoke_serial = 0x80000000
@@ -193,15 +201,17 @@ class BotAI:
         self.next_clock=now+5
         return peer_clock(self.motion_tick(now))
 
-    def stop_walking(self,uid,*,crouch=False):
+    def stop_walking(self,uid,*,crouch=False,publish=False):
         actor=self.bots.actors.get(uid)
-        if actor is None:return []
+        if actor is None or not publish and self.detailed is not None and uid not in self.detailed:return []
         walking=actor.pop('walking',False)
         if walking or actor.get('crouched',False)!=crouch:
             actor['crouched']=crouch
             actor['sequence']=(actor['sequence']+1)&0xffffffff
             point=actor['position']
             tick=self.motion_tick(self.previous_tick)
+            if self.bots.keep_loaded:
+                tick=max(tick+1,actor.get('motion_end',tick))
             action=0 if self.bots.vitals[uid].downed else 2 if crouch else 1
             return [peer_locomotion(uid,point,point,actor['sequence'],0,actor.get('heading',0),
                                     tick,tick+1,action=action)]
@@ -286,7 +296,30 @@ class BotAI:
         actor=self.bots.actors[uid]
         brain=self.brains[uid]
         point=actor['position']
-        if brain.route and (brain.route_goal is None or math.dist(destination,brain.route_goal)>300):
+        zone_run = self.bots.keep_loaded and brain.phase=='zone_run'
+        if brain.zone_detour is not None:
+            if not zone_run:
+                brain.zone_detour=None
+            elif not self.navigation_available:
+                return self.stop_walking(uid)
+            else:
+                self.navigation_available=False
+                route=brain.zone_detour.advance(self.visibility)
+                if route is None:
+                    return self.stop_walking(uid)
+                if self.zone_navigation is not None:
+                    search=brain.zone_detour
+                    endpoint=route[-1] if route else search.start
+                    original=math.dist(search.start[:2],search.destination[:2])
+                    if original>1400 and math.dist(endpoint[:2],search.destination[:2])>original-700:
+                        edge=(self.zone_navigation.node(*search.start[:2]),
+                              self.zone_navigation.node(*search.destination[:2]))
+                        brain.blocked_zone_edges.add(edge)
+                brain.zone_detour=None
+                brain.route=route
+                brain.route_at=self.previous_tick+1.5
+        if (brain.route and not zone_run
+                and (brain.route_goal is None or math.dist(destination[:2],brain.route_goal[:2])>300)):
             brain.route.clear()
         if brain.route:
             if math.dist(point,brain.route[0])<self.ARRIVAL_DISTANCE:
@@ -308,27 +341,41 @@ class BotAI:
             accepted=self.visibility.walk(point,end)
             if accepted is None or accepted==point:continue
             replies=self.stop_firing(brain)+door_replies+(self.stop_walking(uid) if actor.get('crouched') else [])
-            tick=self.motion_tick(self.previous_tick)
-            first=actor.get('motion_end',tick) if actor.get('walking') else tick
-            last=max(first+1,tick+1)
             actor['position']=accepted
-            actor['sequence']=(actor['sequence']+1)&0xffffffff
-            heading=math.atan2(accepted[1]-point[1],accepted[0]-point[0])
-            actor['walking']=True
-            actor['motion_end']=last
-            actor['heading']=heading
             if adjustment:actor['detour']=1 if adjustment>0 else -1
             if adjustment and brain.blocked_since is None:
                 brain.blocked_since=self.previous_tick
             elif not adjustment:
                 brain.blocked_since=None
             self.plan_route(brain,point,destination)
-            return replies+[peer_locomotion(uid,point,accepted,actor['sequence'],speed,heading,first,last,
-                                           running=speed==self.RUN_SPEED)]
+            if self.detailed is not None and uid not in self.detailed:
+                return replies
+            return replies+[self.ground_motion(uid,actor,point,accepted,speed)]
         if brain.blocked_since is None:brain.blocked_since=self.previous_tick
         brain.route.clear()
         self.plan_route(brain,point,destination)
         return door_replies+self.stop_walking(uid)
+
+    def ground_motion(self,uid,actor,start,end,speed,*,lead=None):
+        tick=self.motion_tick(self.previous_tick)
+        first=actor.get('motion_end',tick) if actor.get('walking') else tick
+        if lead is None:
+            lead=self.MOTION_LEAD_TICKS if self.bots.keep_loaded else 1
+        earliest_end=first+1
+        if self.bots.keep_loaded:
+            start=actor.get('ground_wire_position',start)
+            if first<tick-1 or not actor.get('walking'):
+                duration=max(1,round(math.dist(start,end)*1000/(speed*PEER_TICK_MS)))
+                first=max(tick+1,tick+lead-duration)
+                earliest_end=first+duration
+        last=max(earliest_end,tick+lead)
+        heading=math.atan2(end[1]-start[1],end[0]-start[0])
+        actor['sequence']=(actor['sequence']+1)&0xffffffff
+        actor.update(walking=True,motion_end=last,heading=heading,ground_wire_position=end)
+        return peer_locomotion(uid,start,end,actor['sequence'],speed,heading,first,last,running=speed==self.RUN_SPEED)
+
+    def is_detailed(self,uid):
+        return self.bots.visible(uid) and (self.detailed is None or uid in self.detailed)
 
     def plan_route(self,brain,point,destination):
         now=self.previous_tick
@@ -336,7 +383,11 @@ class BotAI:
                 or now<brain.route_at or not self.navigation_available):return
         self.navigation_available=False
         brain.route_at=now+2
-        brain.route=local_route(self.visibility,point,destination)
+        if self.bots.keep_loaded and brain.phase=='zone_run':
+            point=self.bots.actors[brain.uid]['position']
+            brain.zone_detour=ZoneDetour(point,destination)
+        else:
+            brain.route=local_route(self.visibility,point,destination)
         brain.route_goal=destination
 
     def open_door(self,uid,destination):
@@ -621,7 +672,7 @@ class BotAI:
         if now < self.offscreen_at:
             return []
         self.offscreen_at = now + .17
-        hidden = [uid for uid,actor in self.bots.actors.items() if not self.bots.visible(uid)
+        hidden = [uid for uid,actor in self.bots.actors.items() if not self.is_detailed(uid)
                   and not actor.get('zone_running') and not actor.get('vehicle_config')
                   and self.rival_ready(uid, now)]
         if not hidden:
@@ -670,7 +721,7 @@ class BotAI:
                 return self.stop_walking(brain.uid)
         brain.phase='follow_squad'
         brain.loot_entity=None
-        if self.bots.visible(brain.uid):
+        if self.is_detailed(brain.uid):
             driving = self.drive_towards(brain, destination, now, dt)
             if driving is not None:
                 return driving
@@ -697,7 +748,7 @@ class BotAI:
     def offscreen_squads(self, now):
         if self.squads is None or now<self.squad_move_at:return []
         self.squad_move_at=now+.5
-        hidden=[uid for uid,actor in self.bots.actors.items() if not self.bots.visible(uid)
+        hidden=[uid for uid,actor in self.bots.actors.items() if not self.is_detailed(uid)
                 and self.bots.vitals[uid].current and not actor.get('airborne')
                 and not actor.get('zone_running') and not actor.get('vehicle_config')]
         if not hidden:return []
@@ -711,10 +762,14 @@ class BotAI:
             brain=self.brain_for(uid,now)
             if brain.heal_at or brain.reload_at:continue
             actor=self.bots.actors[uid]
+            actor.setdefault('ground_wire_position',actor['position'])
             previous=actor.get('squad_moved_at',now-.5)
             actor['squad_moved_at']=now
             elapsed=min(3.,max(0,now-previous))
-            packets=self.follow_squad(brain,now,elapsed)
+            packets=(self.rescue_teammate(brain,now,elapsed)
+                     if self.detailed is not None and self.bots.visible(uid) else None)
+            if packets is None:
+                packets=self.follow_squad(brain,now,elapsed)
             if packets:
                 # Remote movement remains server-side outside client interest;
                 # door state changes must still reach the player.
@@ -810,11 +865,15 @@ class BotAI:
             return None
         return zone.x,zone.y,point[2]
 
+    def zone_waypoint(self, point, target, blocked=()):
+        return self.zone_navigation.waypoint(point,target,blocked) if self.zone_navigation else target
+
     def offscreen_zone(self, now):
         if self.bots.zones is None or not self.bots.streamed or now<self.zone_update_at:return
-        self.zone_update_at=now+.5
+        interval=.25 if self.bots.keep_loaded else .5
+        self.zone_update_at=now+interval
         for uid,actor in self.bots.actors.items():
-            if (self.bots.visible(uid) or actor.get('airborne') or actor.get('vehicle_config')
+            if (self.is_detailed(uid) or actor.get('airborne') or actor.get('vehicle_config')
                     or not self.bots.vitals[uid].current):
                 continue
             x,y,z=actor['position']
@@ -822,9 +881,11 @@ class BotAI:
             if target is None:
                 if actor.pop('zone_running',False):actor['origin']=actor['position']
                 continue
+            target=self.zone_waypoint(actor['position'],target)
             actor['zone_running']=True
+            actor.setdefault('ground_wire_position',actor['position'])
             angle=math.atan2(target[1]-y,target[0]-x)
-            step=min(self.RUN_SPEED*.5,math.dist((x,y),target[:2]))
+            step=min(self.RUN_SPEED*interval,math.dist((x,y),target[:2]))
             for turn in (0,math.pi/4,-math.pi/4,math.pi/2,-math.pi/2):
                 dx=step*math.cos(angle+turn);dy=step*math.sin(angle+turn)
                 height=self.population.terrain.height_at(x+dx/2,y+dy/2)
@@ -835,6 +896,26 @@ class BotAI:
                     continue
                 actor['position']=(round(x+dx),round(y+dy),round(end)+5)
                 break
+
+    def sync_distant_motion(self, actors, now):
+        replies=[]
+        for uid,actor in actors:
+            if (uid in self.detailed or actor.get('airborne') or actor.get('vehicle_config')
+                    or not self.bots.vitals[uid].current):
+                continue
+            point=actor['position']
+            start=actor.get('ground_wire_position',point)
+            if now<actor.setdefault('distant_motion_at',now+(uid%5)*.05):
+                continue
+            if point==start:
+                if actor.get('walking') and not actor.get('zone_running'):
+                    replies.extend(self.stop_walking(uid,publish=True))
+                continue
+            close=math.dist(point[:2],self.game.player_position[:2])<=self.DETAIL_RANGE
+            actor['distant_motion_at']=now+(.25 if close else .8)
+            lead=10 if close else 17
+            replies.append(self.ground_motion(uid,actor,start,point,self.RUN_SPEED,lead=lead))
+        return replies
 
     def tick(self,now=None):
         now=time.monotonic() if now is None else now
@@ -868,11 +949,30 @@ class BotAI:
         active = fresh and (insertion is None or not self.population.bot_start_delay
                             or player_ready_at is not None and now >= player_ready_at)
         rivals = self.mode == 'combat' and self.bots.count > 1
+        actors=tuple(self.bots.active_actors())
+        if self.bots.keep_loaded:
+            surface_actors=[]
+            for uid,actor in actors:
+                if actor.get('airborne'):
+                    continue
+                distance=math.dist(actor['position'][:2],g.player_position[:2])
+                if distance<=self.DETAIL_RANGE:
+                    ally=self.bots.same_team(uid,g.actor_uid)
+                    retained=self.detailed is not None and uid in self.detailed
+                    surface_actors.append((not ally,distance-(1200 if retained else 0),uid,actor))
+            nearby=sorted(surface_actors)[:self.DETAIL_LIMIT]
+            self.detailed={uid for _,_,uid,_ in nearby}
+        zone=self.bots.zones.migration_target(now) if self.bots.zones is not None else None
+        if self.zone_navigation is not None and zone is not None and self.mode!='target':
+            self.zone_navigation.prepare((zone.x,zone.y))
+            self.zone_navigation.advance()
         if self.mode!='target':self.offscreen_zone(now)
         if self.mode=='combat':replies.extend(self.offscreen_squads(now))
         if rivals:
             replies.extend(self.offscreen_fights(now))
-        actors=tuple(self.bots.active_actors())
+        if self.detailed is not None:
+            replies.extend(self.sync_distant_motion(actors,now))
+            actors=tuple((uid,actor) for uid,actor in actors if uid in self.detailed)
         if not actors:return replies
         sliced=self.bots.count>self.bots.ACTIVE_LIMIT
         if sliced:
@@ -887,7 +987,7 @@ class BotAI:
             if sliced:
                 previous=self.actor_updates.get(uid)
                 self.actor_updates[uid]=now
-                dt=0 if previous is None else min(.5,max(0,now-previous))
+                dt=0 if previous is None else min(.3 if self.detailed is not None else .5,max(0,now-previous))
             can_fight_rivals = rivals and self.rival_ready(uid, now)
             brain=self.brain_for(uid, now)
             activation=actor.get('activation',0)
@@ -909,7 +1009,9 @@ class BotAI:
                 replies.extend(self.stop(brain))
                 brain.phase='downed' if self.bots.vitals[uid].downed else 'dead'
                 continue
-            rescue=self.rescue_teammate(brain,now,dt)
+            zone_destination=self.zone_destination(actor,now) if self.mode!='target' else None
+            rescue=(self.rescue_teammate(brain,now,dt)
+                    if zone_destination is None or self.squads and uid in self.squads.rescues else None)
             if rescue is not None:
                 replies.extend(rescue)
                 continue
@@ -933,21 +1035,31 @@ class BotAI:
                 brain.phase='search'
                 replies.extend(self.stop_walking(uid))
             point=actor['position']
-            zone_destination=self.zone_destination(actor,now) if self.mode!='target' else None
             if zone_destination is not None:
                 brain.heal_at=0
                 brain.cover=None
-                if brain.phase!='zone_run':replies.extend(self.stop(brain))
+                if actor.get('zone_center')!=zone_destination[:2] or brain.phase!='zone_run':
+                    replies.extend(self.stop_firing(brain))
+                    brain.route.clear()
+                    brain.zone_detour=None
+                    brain.blocked_since=None
+                    brain.blocked_zone_edges.clear()
+                    actor['zone_center']=zone_destination[:2]
+                    self.events.append(dict(action='bot_zone_run',uid=uid,position=point,
+                                            center=zone_destination[:2]))
                 brain.phase='zone_run'
                 brain.target=brain.last_known=brain.opponent=None
                 brain.sense_at=0
                 actor['zone_running']=True
                 driving = self.drive_towards(brain, zone_destination, now, dt)
                 replies.extend(driving if driving is not None else
-                               self.walk_towards(uid,zone_destination,dt,speed=self.RUN_SPEED,arrival=5))
+                               self.walk_towards(uid,self.zone_waypoint(point,zone_destination,brain.blocked_zone_edges),dt,
+                                                 speed=self.RUN_SPEED,arrival=5))
                 continue
             if actor.pop('zone_running',False):
                 actor['origin']=point
+                brain.route.clear()
+                brain.zone_detour=None
             if not (active or can_fight_rivals) or now-brain.created<self.WARMUP:
                 replies.extend(self.stop_walking(uid))
                 brain.phase='waiting'

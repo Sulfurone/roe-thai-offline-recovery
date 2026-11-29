@@ -66,6 +66,7 @@ class BotDriving:
         self.trips[uid] = Trip(car.vehicle_uid, destination, now, now, end[2] - floor, heading)
         self.control.bot_drivers[car.vehicle_uid] = uid
         actor['vehicle_config'] = car.vehicle_config
+        actor.pop('ground_wire_position', None)
         actor['position'] = end
         return [car.owner_sync(uid), car.board_notice(uid, seat=1)]
 
@@ -99,6 +100,9 @@ class BotDriving:
         if actor is not None:
             actor.pop('vehicle_config', None)
             actor['position'] = actor['origin'] = position
+            actor.pop('ground_wire_position', None)
+            actor.pop('motion_end', None)
+            actor.pop('walking', None)
         return [remote_car_motion(trip.vehicle, tick, car.vehicle_position, (0., 0., 0.), trip.heading),
                 car.leave_notice(uid, seat=1, position=position), car.owner_sync(0)]
 

@@ -1080,6 +1080,25 @@ def main():
                             send_application_batch(writer,combat.tick(),key)
                             for event in combat.tick_events:
                                 emit('bot_combat',**event)
+                        if (ai is not None and state=='transport_ready' and loaded_pushes_sent and world_turn
+                                and not writer.pending
+                                and cadence.due('ai')
+                                and select.select([], [connection], [], 0)[1]):
+                            phase_started=time.monotonic()
+                            clock_packet=ai.sync_motion_clock(phase_started)
+                            replies=[clock_packet] if clock_packet is not None else []
+                            events = []
+                            if not pending_world:
+                                replies.extend(ai.tick(phase_started))
+                                events = ai.events
+                            phase_max['ai']=max(phase_max['ai'],time.monotonic()-phase_started)
+                            phase_started=time.monotonic()
+                            send_application_batch(writer,replies,key)
+                            for response_id,response_body in replies:
+                                emit('bot_ai_response_sent',message_id=response_id,body_bytes=len(response_body))
+                            for event in events:
+                                emit('bot_ai',**event)
+                            phase_max['ai_send']=max(phase_max['ai_send'],time.monotonic()-phase_started)
                         if (population is not None and state == 'transport_ready' and loaded_pushes_sent
                                 and world_turn and not pending_world and not writer.pending
                                 and cadence.due('population')):
@@ -1100,25 +1119,6 @@ def main():
                                      peers=len(bots.actors) if bots is not None else 0,
                                      active_peers=sum(1 for _ in bots.active_actors()) if bots is not None else 0)
                             phase_max['world_send']=max(phase_max['world_send'],time.monotonic()-phase_started)
-                        if (ai is not None and state=='transport_ready' and loaded_pushes_sent and world_turn
-                                and not writer.pending
-                                and cadence.due('ai')
-                                and select.select([], [connection], [], 0)[1]):
-                            phase_started=time.monotonic()
-                            clock_packet=ai.sync_motion_clock(phase_started)
-                            replies=[clock_packet] if clock_packet is not None else []
-                            events = []
-                            if not pending_world:
-                                replies.extend(ai.tick(phase_started))
-                                events = ai.events
-                            phase_max['ai']=max(phase_max['ai'],time.monotonic()-phase_started)
-                            phase_started=time.monotonic()
-                            send_application_batch(writer,replies,key)
-                            for response_id,response_body in replies:
-                                emit('bot_ai_response_sent',message_id=response_id,body_bytes=len(response_body))
-                            for event in events:
-                                emit('bot_ai',**event)
-                            phase_max['ai_send']=max(phase_max['ai_send'],time.monotonic()-phase_started)
                         if survivors is not None and state=='transport_ready' and loaded_pushes_sent and not pending_world:
                             for response_id,response_body in survivors.tick():
                                 response=struct.pack('>IHI',1,response_id,response_id)+response_body
@@ -1176,6 +1176,8 @@ def main():
                             wait=min(.25,max(0,deadline-time.monotonic()))
                             if pending_world:
                                 wait=min(wait,ServiceCadence.INTERVALS['world_send'])
+                            elif ai is not None and loaded_pushes_sent and not writer.pending:
+                                wait=min(wait,ServiceCadence.INTERVALS['ai'])
                             if combat is not None and combat.has_pending_shot():
                                 wait=min(wait,ServiceCadence.INTERVALS['combat'])
                             if environment_timer:
