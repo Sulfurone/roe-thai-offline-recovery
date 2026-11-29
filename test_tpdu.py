@@ -3,13 +3,35 @@ import struct
 import unittest
 from pathlib import Path
 
-from tpdu import FrameReader, auth_info, decrypt, encrypt, frame, read_frame
+from tpdu import FrameReader, FrameWriter, auth_info, decrypt, encrypt, frame, read_frame
 
 
 ROOT = Path(__file__).resolve().parent
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_writer_preserves_order_and_reads_through_socket_backpressure(self):
+        from unittest.mock import Mock, call
+
+        world, pickup = frame(0,body=bytes(128)), frame(0,body=b'pickup')
+        connection = Mock()
+        connection.gettimeout.return_value = 1
+        connection.recv.return_value = frame(13)
+        connection.send.side_effect = [5, BlockingIOError, len(world)-5, len(pickup)]
+        writer = FrameWriter(connection)
+        writer.write(world)
+        self.assertTrue(writer.pending)
+        writer.flush()
+        self.assertEqual(FrameReader(connection).read()[0],13)
+        writer.write(pickup)
+        writer.flush()
+        writer.flush()
+        self.assertFalse(writer.pending)
+        self.assertEqual(writer.size,0)
+        self.assertEqual(connection.send.call_args_list,
+                         [call(world),call(world[5:]),call(world[5:]),call(pickup)])
+        self.assertEqual(connection.settimeout.call_args_list,[call(1)]*4)
+
     def test_buffered_reader_preserves_order_across_fragmented_and_joined_frames(self):
         from unittest.mock import Mock
         first, second, third = frame(3,b'auth'), frame(0,body=bytes(32)), frame(13)

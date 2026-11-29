@@ -4,6 +4,7 @@ Wire layout reference: ndoa/Kelbi, metalib/protocalhandler_tqqapi.xml (MIT).
 AES/tsf4g padding reference: Arrowgene.MonsterHunterOnline TqqApi/Crypto.
 This module does not authenticate against any external service.
 """
+from collections import deque
 import struct
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
@@ -74,6 +75,50 @@ class FrameReader:
 
     def read(self):
         return _read_packet(self._exact)
+
+
+class FrameWriter:
+    """Send ordered frames without blocking the receive and gameplay loop."""
+    MAX_PENDING = 2 * MAX_FRAME
+
+    def __init__(self, connection):
+        self.connection = connection
+        self.packets = deque()
+        self.size = 0
+
+    @property
+    def pending(self):
+        return bool(self.packets)
+
+    def write(self, data):
+        if self.size + len(data) > self.MAX_PENDING:
+            raise OSError('Client send queue is full')
+        if data:
+            was_pending = self.pending
+            self.packets.append(memoryview(data))
+            self.size += len(data)
+            if not was_pending:
+                self.flush()
+
+    def flush(self):
+        if not self.packets:
+            return
+        timeout = self.connection.gettimeout()
+        self.connection.setblocking(False)
+        try:
+            packet = self.packets[0]
+            sent = self.connection.send(packet)
+            if not sent:
+                raise EOFError('Connection ended during send')
+            self.size -= sent
+            if sent == len(packet):
+                self.packets.popleft()
+            else:
+                self.packets[0] = packet[sent:]
+        except BlockingIOError:
+            return
+        finally:
+            self.connection.settimeout(timeout)
 
 
 def encrypt(data, key):

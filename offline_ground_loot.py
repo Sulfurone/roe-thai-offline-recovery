@@ -6,7 +6,6 @@ loot has a separate slot-list protocol and is deliberately not encoded here.
 from dataclasses import dataclass,replace
 import math
 import struct
-import time
 from offline_inventory import Item,MAX_AMMO,supported,stack_limit,item_fields,read_item,item_uids
 from offline_weapons import magazine_capacity,AMMUNITION,WEAPONS,is_weapon
 from offline_items import EXTRA_ITEMS,is_extra
@@ -15,7 +14,6 @@ from offline_items import EXTRA_ITEMS,is_extra
 # to the original inventory delta's fixed 128-row array.
 MAX_GROUND_STACKS=512
 PICKUP_DISTANCE=500  # Original client EntityTable.m_nMaxOpDistance, cm (both supported items).
-PICKUP_RETRY_WINDOW=2.0
 
 
 @dataclass(frozen=True)
@@ -145,12 +143,10 @@ class OfflineGroundLoot:
             return []
         entity,slot,owner,container,destination,automatic,*camera=struct.unpack('>IIQBHB3iB',body[:33])
         stack=self.stacks.get(entity)
-        now=time.monotonic()
         direct_part=container==3 and not automatic and owner!=0
         valid=(can_interact and self.announced and slot in (0,0xffffffff)
                and automatic in (0,1) and (owner in (0,actor_uid) or direct_part))
-        if (remember and valid and stack is None
-                and now<=self.recent_pickups.get(entity,-1)):
+        if remember and valid and stack is None and entity in self.recent_pickups:
             # The inventory delta and notification already went out on TCP.
             # Repeat only the idempotent world removal for stale selections.
             return [(0x82b,struct.pack('>Q',entity))]
@@ -183,7 +179,7 @@ class OfflineGroundLoot:
                 self.last_rejection={'reason':'attachment_ammunition_space','entity':entity}
                 return self.error(entity)
             changed,_=installed
-            return self.complete_pickup(stack,slot,inventory,changed,replacement,remember,now)
+            return self.complete_pickup(stack,slot,inventory,changed,replacement,remember)
         wearable=stack.item.kind==20 and is_extra(stack.item)
         weapon=is_weapon(stack.item)
         if automatic and weapon:
@@ -240,9 +236,9 @@ class OfflineGroundLoot:
             inventory.weapon_magazines[stack.item.uid]=stack.magazine
             if target is not None:
                 inventory.weapon_magazines.pop(target.uid,None)
-        return self.complete_pickup(stack,slot,inventory,changed,replacement,remember,now)
+        return self.complete_pickup(stack,slot,inventory,changed,replacement,remember)
 
-    def complete_pickup(self,stack,slot,inventory,changed,replacement,remember,now):
+    def complete_pickup(self,stack,slot,inventory,changed,replacement,remember):
         entity=stack.entity
         inventory.next_uid=max(inventory.next_uid,stack.item.uid+1)
         del self.stacks[entity]
@@ -250,7 +246,7 @@ class OfflineGroundLoot:
         if remember:
             if len(self.recent_pickups)>=MAX_GROUND_STACKS:
                 del self.recent_pickups[next(iter(self.recent_pickups))]
-            self.recent_pickups[entity]=now+PICKUP_RETRY_WINDOW
+            self.recent_pickups[entity]=None
         # Apply the bag delta, remove the entire single-item entity, then
         # emit the original pickup-template/count sound notification.
         notice=struct.pack('>IIBII',entity,slot,stack.item.kind if is_weapon(stack.item) else 3,stack.item.template,stack.item.count)

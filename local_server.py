@@ -17,7 +17,7 @@ import sys
 from threading import Event, Thread
 import time
 import webbrowser
-from tpdu import FrameReader, auth_info, decrypt, encrypt, frame
+from tpdu import FrameReader, FrameWriter, auth_info, decrypt, encrypt, frame
 from thai_profile import save_submission
 from offline_environment import (EnvironmentSchedule, MatchWeather, NATIVE_WEATHER_IDS,
                                  WeatherSchedule, environment_clock, synchronize_lobby_clock)
@@ -48,7 +48,7 @@ from service_mailbox import BufferedMailbox
 from offline_lobby import MATCH_CANCELLED, NativeLobby, world_with_wardrobe
 
 
-WORLD_SEND_BATCH = 16
+WORLD_SEND_BATCH = 12
 
 
 def watch_launcher_input(stop_requested):
@@ -629,15 +629,15 @@ def main():
         record = {'time': datetime.datetime.now().astimezone().isoformat(), 'event': event, **fields}
         log.emit(record)
 
-    def send(connection, command, extension=b'', body=b''):
+    def send(writer, command, extension=b'', body=b''):
         packet = frame(command, extension, body)
-        connection.sendall(packet)
+        writer.write(packet)
         emit('sent', command=command, bytes=len(packet))
 
-    def send_application_batch(connection, replies, key):
+    def send_application_batch(writer, replies, key):
         packets = [frame(0,body=encrypt(struct.pack('>IHI',1,mid,mid)+body,key)) for mid,body in replies]
         if packets:
-            connection.sendall(b''.join(packets))
+            writer.write(b''.join(packets))
             for packet in packets:
                 emit('sent', command=0, bytes=len(packet))
 
@@ -713,7 +713,9 @@ def main():
                     CaptureFile(folder / f'{number}-application.bin') as application_raw:
                 connection.settimeout(min(45, max(1, deadline - time.monotonic())))
                 connection.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
+                connection.setsockopt(socket.SOL_SOCKET,socket.SO_SNDBUF,16*1024)
                 reader = FrameReader(connection)
+                writer = FrameWriter(connection)
                 work_counts=dict(packets=0,population=0,control=0,position=0)
                 work_started=time.monotonic()
                 max_loop_seconds=max_background_seconds=max_dispatch_seconds=0.
@@ -923,7 +925,7 @@ def main():
                         control.update(seated=gameplay.seated)
                     for response_id,response_body in replies:
                         response=struct.pack('>IHI',1,response_id,response_id)+response_body
-                        send(connection,0,body=encrypt(response,key))
+                        send(writer,0,body=encrypt(response,key))
                         emit('gameplay_timer_response_sent',message_id=response_id,
                              body_bytes=len(response_body),seated=gameplay.seated,
                              diagnostic=('initial life state' if response_id==0x1069
@@ -945,7 +947,7 @@ def main():
                     if packet is not None:
                         clock_id,clock_body=packet
                         response=struct.pack('>IHI',1,clock_id,clock_id)+clock_body
-                        send(connection,0,body=encrypt(response,key))
+                        send(writer,0,body=encrypt(response,key))
                         emit('environment_clock_sent',message_id=clock_id,
                              hour=args.environment_hour,trigger='player-ready',
                              ready_delay=args.environment_ready_delay,
@@ -958,7 +960,7 @@ def main():
                     if weather_packet is not None:
                         weather_id,weather_body=weather_packet
                         response=struct.pack('>IHI',1,weather_id,weather_id)+weather_body
-                        send(connection,0,body=encrypt(response,key))
+                        send(writer,0,body=encrypt(response,key))
                         _,preset,transition,mode=struct.unpack('>4I',weather_body)
                         emit('environment_weather_sent',message_id=weather_id,
                              weather_id=preset,transition_seconds=transition,mode=mode,
@@ -988,7 +990,7 @@ def main():
                             replies, description = control_session.execute(item)
                             for response_id, response_body in replies:
                                 response = struct.pack('>IHI', 1, response_id, response_id) + response_body
-                                send(connection, 0, body=encrypt(response, key))
+                                send(writer, 0, body=encrypt(response, key))
                             if item['action'] == 'weather' and weather is not None:
                                 weather.sent = True
                             if item['action']=='weather' and match_weather is not None:
@@ -1004,13 +1006,14 @@ def main():
                         mailbox.publish(control.snapshot())
                 try:
                     while time.monotonic() < deadline and not stop_requested.is_set():
+                        writer.flush()
                         if state == 'transport_ready' and lobby_pushes and time.monotonic() >= lobby_pushes[0][0]:
                             _, push_id, push_path = lobby_pushes.pop(0)
                             push_body = scene_push_body(push_id,push_path)
                             if len(push_body) > 65536:
                                 raise ValueError('Lobby start push exceeds the wire bound')
                             response = struct.pack('>IHI', 1, push_id, push_id) + push_body
-                            send(connection, 0, body=encrypt(response, key))
+                            send(writer, 0, body=encrypt(response, key))
                             if push_id == 0x6ef7 and len(push_body) >= 8:
                                 lobby.room_id = struct.unpack_from('>Q', push_body)[0]
                             if push_id == 0x0dcf:
@@ -1028,6 +1031,7 @@ def main():
                                  max_loop_ms=round(max_loop_seconds*1000,3),
                                  max_background_ms=round(max_background_seconds*1000,3),
                                  max_dispatch_ms=round(max_dispatch_seconds*1000,3),
+                                 pending_send_bytes=writer.size,
                                  phases_ms={k:round(v*1000,3) for k,v in phase_max.items()},**work_counts)
                             max_loop_seconds=max_background_seconds=max_dispatch_seconds=0.
                             phase_max=dict.fromkeys(phase_max,0.)
@@ -1052,12 +1056,12 @@ def main():
                                 and cadence.due('zones')):
                             for response_id,response_body in zones.tick():
                                 response=struct.pack('>IHI',1,response_id,response_id)+response_body
-                                send(connection,0,body=encrypt(response,key))
+                                send(writer,0,body=encrypt(response,key))
                                 emit('local_zone_state_sent',message_id=response_id,**zones.last_event)
                             if match_weather is not None and gameplay.vitals.current:
                                 change=match_weather.tick(time.monotonic(),zones.started)
                                 if change is not None:
-                                    send_application_batch(connection,[change],key)
+                                    send_application_batch(writer,[change],key)
                                     if control_session is not None:
                                         control_session.weather_id=match_weather.current
                                     emit('match_weather_changed',weather_id=match_weather.current,
@@ -1065,29 +1069,30 @@ def main():
                             if zone_damage is not None:
                                 for response_id,response_body in zone_damage.tick():
                                     response=struct.pack('>IHI',1,response_id,response_id)+response_body
-                                    send(connection,0,body=encrypt(response,key))
+                                    send(writer,0,body=encrypt(response,key))
                                 for event in zone_damage.events:
                                     emit('local_zone_damage',**event)
                             if supplies is not None:
-                                send_application_batch(connection,supplies.tick(time.monotonic()),key)
+                                send_application_batch(writer,supplies.tick(time.monotonic()),key)
                                 if supplies.last_event is not None:
                                     emit('local_supply_drop',**supplies.last_event)
                         if combat is not None and state=='transport_ready' and loaded_pushes_sent and cadence.due('combat'):
-                            send_application_batch(connection,combat.tick(),key)
+                            send_application_batch(writer,combat.tick(),key)
                             for event in combat.tick_events:
                                 emit('bot_combat',**event)
                         if (population is not None and state == 'transport_ready' and loaded_pushes_sent
-                                and world_turn and not pending_world and cadence.due('population')):
+                                and world_turn and not pending_world and not writer.pending
+                                and cadence.due('population')):
                             work_counts['population']+=1
                             phase_started=time.monotonic()
                             pending_world.extend(population.tick())
                             world_batch_total = len(pending_world)
                             phase_max['population']=max(phase_max['population'],time.monotonic()-phase_started)
-                        if (pending_world and world_turn and cadence.due('world_send')
+                        if (pending_world and world_turn and not writer.pending and cadence.due('world_send')
                                 and select.select([], [connection], [], 0)[1]):
                             phase_started=time.monotonic()
                             replies = [pending_world.popleft() for _ in range(min(WORLD_SEND_BATCH,len(pending_world)))]
-                            send_application_batch(connection,replies,key)
+                            send_application_batch(writer,replies,key)
                             if not pending_world:
                                 emit('world_population_sent',messages=world_batch_total,
                                      actor_position=gameplay.player_position,cells=len(population.visited),
@@ -1096,6 +1101,7 @@ def main():
                                      active_peers=sum(1 for _ in bots.active_actors()) if bots is not None else 0)
                             phase_max['world_send']=max(phase_max['world_send'],time.monotonic()-phase_started)
                         if (ai is not None and state=='transport_ready' and loaded_pushes_sent and world_turn
+                                and not writer.pending
                                 and cadence.due('ai')
                                 and select.select([], [connection], [], 0)[1]):
                             phase_started=time.monotonic()
@@ -1107,7 +1113,7 @@ def main():
                                 events = ai.events
                             phase_max['ai']=max(phase_max['ai'],time.monotonic()-phase_started)
                             phase_started=time.monotonic()
-                            send_application_batch(connection,replies,key)
+                            send_application_batch(writer,replies,key)
                             for response_id,response_body in replies:
                                 emit('bot_ai_response_sent',message_id=response_id,body_bytes=len(response_body))
                             for event in events:
@@ -1116,7 +1122,7 @@ def main():
                         if survivors is not None and state=='transport_ready' and loaded_pushes_sent and not pending_world:
                             for response_id,response_body in survivors.tick():
                                 response=struct.pack('>IHI',1,response_id,response_id)+response_body
-                                send(connection,0,body=encrypt(response,key))
+                                send(writer,0,body=encrypt(response,key))
                                 emit('local_survivor_status_sent',count=survivors.last_count,
                                      scope='Local player and surviving bots, including those outside client interest')
                         if (round_result is not None and state=='transport_ready'
@@ -1133,7 +1139,7 @@ def main():
                                         native_result_room, native_result_name, kills=player_kills,
                                         killer_uid=killer, killer_name=killer_name):
                                     response = struct.pack('>IHI',1,response_id,response_id)+response_body
-                                    send(connection,0,body=encrypt(response,key))
+                                    send(writer,0,body=encrypt(response,key))
                                     emit('native_round_result_sent',message_id=response_id,body_bytes=len(response_body))
                             emit('local_round_result',result=round_result.state,
                                  placement=round_result.placement,participants=round_result.size,kills=player_kills,
@@ -1152,7 +1158,7 @@ def main():
                                 and gameplay.actor_ready and not posture_delta_sent):
                             payload=posture_speed_delta()
                             response=struct.pack('>IHI',1,0x516,0x516)+payload
-                            send(connection,0,body=encrypt(response,key))
+                            send(writer,0,body=encrypt(response,key))
                             posture_delta_sent=True
                             emit('posture_speed_delta_sent',crouch_cm_per_second=CROUCH_CM_PER_SECOND,
                                  prone_cm_per_second=PRONE_CM_PER_SECOND,
@@ -1165,7 +1171,8 @@ def main():
                         environment_timer=bool(environment_schedules and state=='transport_ready')
                         max_background_seconds=max(max_background_seconds,time.monotonic()-loop_started)
                         if not reader.pending and (gameplay_timers or environment_timer or control is not None
-                                                   or population is not None or lobby_pushes or args.stop_on_stdin_close):
+                                                   or population is not None or lobby_pushes or writer.pending
+                                                   or args.stop_on_stdin_close):
                             wait=min(.25,max(0,deadline-time.monotonic()))
                             if pending_world:
                                 wait=min(wait,ServiceCadence.INTERVALS['world_send'])
@@ -1175,10 +1182,12 @@ def main():
                                 wait=min(wait,max(0,min(schedule.armed_at
                                                       for schedule in environment_schedules)
                                                    - time.monotonic()))
-                            readable,_,_=select.select([connection],[],[],wait)
+                            readable,writable,_=select.select([connection],[connection] if writer.pending else [],[],wait)
                             if stop_requested.is_set():
                                 break
                             if not readable:
+                                if writable:
+                                    continue
                                 if gameplay_timers:
                                     send_gameplay_timers()
                                 send_environment_timers()
@@ -1194,7 +1203,7 @@ def main():
                             if info['uid'] != 1 or info['encryption_method'] != 3:
                                 raise ValueError('Only the synthetic uid=1 AES test client is accepted')
                             payload = encrypt(challenge, key)
-                            send(connection, 8, bytes([len(payload)]) + payload)
+                            send(writer, 8, bytes([len(payload)]) + payload)
                             state = 'await_synack'
                         elif command == 9 and state == 'await_synack':
                             if not extension or extension[0] != len(extension) - 1:
@@ -1204,10 +1213,10 @@ def main():
                                 raise ValueError('SYNACK challenge mismatch')
                             emit('handshake_challenge_verified')
                             identity = encrypt(struct.pack('>I', 1) + bytes(16), key)
-                            send(connection, 4, struct.pack('>I', len(identity)) + identity)
+                            send(writer, 4, struct.pack('>I', len(identity)) + identity)
                             new_key = bytes(16)
                             wrapped = encrypt(new_key, key)
-                            send(connection, 1, struct.pack('>HH', 0, len(wrapped)) + wrapped)
+                            send(writer, 1, struct.pack('>HH', 0, len(wrapped)) + wrapped)
                             key = new_key
                             state = 'transport_ready'
                         elif command == 0 and state == 'transport_ready':
@@ -1247,7 +1256,7 @@ def main():
                             if lobby_replies is not None:
                                 for response_id, response_body in lobby_replies:
                                     response = struct.pack('>IHI', 1, response_id, response_id) + response_body
-                                    send(connection, 0, body=encrypt(response, key))
+                                    send(writer, 0, body=encrypt(response, key))
                                     emit('native_lobby_response_sent', request_id=message_id, message_id=response_id,
                                          body_bytes=len(response_body), mode=lobby.mode)
                             if lobby is not None:
@@ -1277,7 +1286,7 @@ def main():
                                 if motion is not None and motion[1] is not None:
                                     position, sequence = motion
                                     response = struct.pack('>IHI', 1, 0x0036, 0x0036) + struct.pack('>I', sequence)
-                                    send(connection, 0, body=encrypt(response, key))
+                                    send(writer, 0, body=encrypt(response, key))
                                     emit('actor_motion_ack_sent', sequence=sequence, position=position)
                             if message_id == 0x002a and loaded_pushes_sent and not player_pushes_sent:
                                 player_pushes_sent = True
@@ -1293,7 +1302,7 @@ def main():
                                     if len(push_body)>65536:
                                         raise ValueError('Player candidate exceeds validated wire bound')
                                     response=struct.pack('>IHI',1,push_id,push_id)+push_body
-                                    send(connection,0,body=encrypt(response,key))
+                                    send(writer,0,body=encrypt(response,key))
                                     if gameplay is not None:
                                         gameplay.observe_spawn(push_id,push_body)
                                     emit('player_ready_push_sent',message_id=push_id,
@@ -1369,7 +1378,7 @@ def main():
                                     emit('gameplay_world_committed',request_id=message_id,
                                          path=str(gameplay.world_file),magazine=gameplay.magazine,
                                          reserve=gameplay.reserve,ground_stacks=len(gameplay.ground_loot.stacks))
-                                send_application_batch(connection,gameplay_replies,key)
+                                send_application_batch(writer,gameplay_replies,key)
                                 for response_id, response_body in gameplay_replies:
                                     emit('gameplay_response_sent', request_id=message_id,
                                          message_id=response_id, body_bytes=len(response_body),
@@ -1421,7 +1430,7 @@ def main():
                             if load_notice and clock_due:
                                 clock_id, clock_body = environment_clock(args.environment_hour)
                                 response = struct.pack('>IHI', 1, clock_id, clock_id) + clock_body
-                                send(connection, 0, body=encrypt(response, key))
+                                send(writer, 0, body=encrypt(response, key))
                                 emit('environment_clock_sent', message_id=clock_id,
                                      hour=args.environment_hour,
                                      trigger='load',
@@ -1436,7 +1445,7 @@ def main():
                                     if len(push_body) > 65536:
                                         raise ValueError('Map-load candidate exceeds validated wire bound')
                                     response = struct.pack('>IHI', 1, push_id, push_id) + push_body
-                                    send(connection, 0, body=encrypt(response, key))
+                                    send(writer, 0, body=encrypt(response, key))
                                     if gameplay is not None:
                                         gameplay.observe_spawn(push_id, push_body)
                                     emit('map_loaded_push_sent', message_id=push_id,
@@ -1450,7 +1459,7 @@ def main():
                                     if len(push_body) > 65536:
                                         raise ValueError('Scene candidate exceeds the validated wire bound')
                                     response = struct.pack('>IHI', 1, push_id, push_id) + push_body
-                                    send(connection, 0, body=encrypt(response, key))
+                                    send(writer, 0, body=encrypt(response, key))
                                     if gameplay is not None:
                                         gameplay.observe_spawn(push_id,push_body)
                                     emit('scene_loaded_push_sent', message_id=push_id,
@@ -1459,20 +1468,20 @@ def main():
                                          source=str(push_path))
                             if enter_body is not None and message_id == 0x0320:
                                 response = struct.pack('>IHI', 1, 0x032B, 0x032B) + enter_body
-                                send(connection, 0, body=encrypt(response, key))
+                                send(writer, 0, body=encrypt(response, key))
                                 emit('enter_body_response_sent', body_bytes=len(enter_body),
                                      body_sha256=hashlib.sha256(enter_body).hexdigest(),
                                      source=str(args.enter_body_file))
                             if team_body is not None and message_id == 0x702F and lobby is None:
                                 response = struct.pack('>IHI', 1, 0x7030, 0x7030) + team_body
-                                send(connection, 0, body=encrypt(response, key))
+                                send(writer, 0, body=encrypt(response, key))
                                 emit('team_body_response_sent', body_bytes=len(team_body),
                                      body_sha256=hashlib.sha256(team_body).hexdigest(),
                                      source=str(args.team_body_file))
                                 for push_id, push_path in push_specs:
                                     push_body = scene_push_body(push_id,push_path)
                                     response = struct.pack('>IHI', 1, push_id, push_id) + push_body
-                                    send(connection, 0, body=encrypt(response, key))
+                                    send(writer, 0, body=encrypt(response, key))
                                     emit('team_chain_push_sent', message_id=push_id,
                                          body_bytes=len(push_body),
                                          body_sha256=hashlib.sha256(push_body).hexdigest(),
@@ -1483,42 +1492,42 @@ def main():
                                 # error dialog. Successful start uses 0x6F02.
                                 room_start_body = args.room_start_file.read_bytes()
                                 response = struct.pack('>IHI', 1, 0x6F02, 0x6F02) + room_start_body
-                                send(connection, 0, body=encrypt(response, key))
+                                send(writer, 0, body=encrypt(response, key))
                                 emit('room_start_requested_push_sent', body_bytes=len(room_start_body),
                                      body_sha256=hashlib.sha256(room_start_body).hexdigest(),
                                      source=str(args.room_start_file))
                             if ready_body is not None and message_id == 0x7037:
                                 ready_body = args.ready_body_file.read_bytes()
                                 response = struct.pack('>IHI', 1, 0x7038, 0x7038) + ready_body
-                                send(connection, 0, body=encrypt(response, key))
+                                send(writer, 0, body=encrypt(response, key))
                                 emit('ready_body_response_sent', body_bytes=len(ready_body),
                                      body_sha256=hashlib.sha256(ready_body).hexdigest(),
                                      source=str(args.ready_body_file))
                                 if team_sync_body is not None:
                                     team_sync_body = args.team_sync_file.read_bytes()
                                     response = struct.pack('>IHI', 1, 0x7025, 0x7025) + team_sync_body
-                                    send(connection, 0, body=encrypt(response, key))
+                                    send(writer, 0, body=encrypt(response, key))
                                     emit('team_sync_push_sent', body_bytes=len(team_sync_body),
                                          body_sha256=hashlib.sha256(team_sync_body).hexdigest(),
                                          source=str(args.team_sync_file))
                             if match_body is not None and message_id == 0x6E29 and lobby is None:
                                 match_body = args.match_body_file.read_bytes()
                                 response = struct.pack('>IHI', 1, 0x6E2A, 0x6E2A) + match_body
-                                send(connection, 0, body=encrypt(response, key))
+                                send(writer, 0, body=encrypt(response, key))
                                 emit('match_body_response_sent', body_bytes=len(match_body),
                                      body_sha256=hashlib.sha256(match_body).hexdigest(),
                                      source=str(args.match_body_file))
                                 if match_sync_body is not None:
                                     match_sync_body = args.match_sync_file.read_bytes()
                                     response = struct.pack('>IHI', 1, 0x6E2D, 0x6E2D) + match_sync_body
-                                    send(connection, 0, body=encrypt(response, key))
+                                    send(writer, 0, body=encrypt(response, key))
                                     emit('match_sync_push_sent', body_bytes=len(match_sync_body),
                                          body_sha256=hashlib.sha256(match_sync_body).hexdigest(),
                                          source=str(args.match_sync_file))
                                 if room_start_body is not None:
                                     room_start_body = args.room_start_file.read_bytes()
                                     response = struct.pack('>IHI', 1, 0x6F02, 0x6F02) + room_start_body
-                                    send(connection, 0, body=encrypt(response, key))
+                                    send(writer, 0, body=encrypt(response, key))
                                     emit('room_start_push_sent', body_bytes=len(room_start_body),
                                          body_sha256=hashlib.sha256(room_start_body).hexdigest(),
                                          source=str(args.room_start_file))
@@ -1536,7 +1545,7 @@ def main():
                                         packet = (struct.pack('>IHI', 1, 0x0303, 0x0303)
                                                   + sweep_body)
                                         try:
-                                            send(connection, 0, body=encrypt(packet, key))
+                                            send(writer, 0, body=encrypt(packet, key))
                                         except OSError as error:
                                             emit('create_sweep_aborted', index=index,
                                                  error=str(error))
@@ -1591,7 +1600,7 @@ def main():
                                             body = struct.pack('>I', 0) + bytes(2048)
                                     packet = struct.pack('>IHI', 1, 0x0303, 0x0303) + body
                                     (folder / 'create-response-body.bin').write_bytes(body)
-                                    send(connection, 0, body=encrypt(packet, key))
+                                    send(writer, 0, body=encrypt(packet, key))
                                     emit('experimental_create_response_sent', message_id=0x0303, actor_uid=1,
                                          mode=mode,
                                          body_bytes=len(body),
@@ -1605,7 +1614,7 @@ def main():
                                          timestamp=struct.unpack_from('>I', reply_world_body, len(reply_world_body) - args.world_time_tail_bytes)[0],
                                          field_offset=len(reply_world_body) - args.world_time_tail_bytes)
                                 packet = struct.pack('>IHI', 1, 0x02EF, 0x02EF) + reply_world_body
-                                send(connection, 0, body=encrypt(packet, key))
+                                send(writer, 0, body=encrypt(packet, key))
                                 emit('world_body_response_sent', body_bytes=len(reply_world_body),
                                      body_sha256=hashlib.sha256(reply_world_body).hexdigest(),
                                      source=str(args.world_body_file))
@@ -1619,7 +1628,7 @@ def main():
                                 # inventory, so nothing is sent until the real
                                 # appearance message is identified.
                             elif roster is not None and message_id == 0x02E4:
-                                send(connection, 0, body=encrypt(roster, key))
+                                send(writer, 0, body=encrypt(roster, key))
                                 emit('roster_capture_response_sent', bytes=len(roster),
                                      source=str(args.roster_file))
                             if (args.probe_auth_response and message_id == 0x02F0) or (
@@ -1637,7 +1646,7 @@ def main():
                                     struct.pack_into('>I', response, 0, len(response))
                                     struct.pack_into('>H', response, 4, response_id)
                                     struct.pack_into('>H', response, 24, response_id)
-                                send(connection, 0, body=encrypt(bytes(response), key))
+                                send(writer, 0, body=encrypt(bytes(response), key))
                                 emit('default_field_response_probe_sent', message_id=response_id)
                             send_environment_timers()
                             # Game-specific application replies are not implemented yet.

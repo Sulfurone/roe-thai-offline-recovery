@@ -49,6 +49,8 @@ class Descent:
 
 class BotInsertion:
     GLIDER_CUE_DELAY = .25
+    NEARBY_RANGE = 25000
+    DISTANT_UPDATE_INTERVAL = 1.
 
     def __init__(self, population):
         self.population = population
@@ -176,7 +178,7 @@ class BotInsertion:
         actor = self.bots.actors[uid]
         position, phase = descent.sample(now)
         previous_phase = actor.get('descent_phase')
-        start = position if announce else actor['position']
+        start = position if announce else actor.get('descent_wire_position',actor['position'])
         tick = self.bots.motion_tick(now) if self.bots.motion_tick else max(1, round((now - self.started) * 1000 / PEER_TICK_MS))
         profile_changed = actor.pop('descent_needs_pose', False)
         reset_pose = announce or profile_changed
@@ -204,6 +206,8 @@ class BotInsertion:
             replies.append(peer_glider_open(uid))
             del actor['glider_cue_at']
         actor['descent_tick'] = next_tick
+        actor['descent_wire_position'] = position
+        actor['descent_sent_at'] = now
         return replies
 
     def tick(self, now):
@@ -226,12 +230,18 @@ class BotInsertion:
             if actor is None:
                 actor = dict(origin=descent.landing, sequence=1, created=now, retry=0)
                 self.bots.actors[uid] = actor
-            if uid in spectators:
+            ally = self.squads and self.squads.same_team(uid,self.game.actor_uid)
+            nearby = ally or math.dist(self.game.player_position[:2],position[:2])<=self.NEARBY_RANGE
+            if uid in spectators and (nearby or phase!=actor.get('descent_phase')
+                    or actor.get('descent_needs_pose') or now>=actor.get('glider_cue_at',math.inf)
+                    or now-actor.get('descent_sent_at',-math.inf)>=self.DISTANT_UPDATE_INTERVAL):
                 replies.extend(self.move_peer(uid, descent, now))
             actor.update(position=position, airborne=not landed, descent_phase=phase)
             if landed:
                 actor['origin'] = position
                 actor['landed_at'] = now
+                actor.pop('descent_wire_position',None)
+                actor.pop('descent_sent_at',None)
                 del self.routes[uid]
         replies.extend(self.bots.update_interest(self.game.player_position, now))
         for uid in sorted(self.bots.active - spectators):

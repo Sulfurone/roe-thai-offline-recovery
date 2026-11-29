@@ -24,6 +24,27 @@ def roster(count):
 
 
 class BotDescentTests(unittest.TestCase):
+    def test_distant_descent_sends_fewer_waypoints_and_keeps_its_wire_path_contiguous(self):
+        game=OfflineGameplay(vehicle_config=4,aircraft_continue_route=True,
+                             aircraft_route_end=(409400,204800,75000),aircraft_route_speed=5000)
+        game.player_position=(10000,10000,6505)
+        bots=roster(6)
+        insertion=WorldPopulation(ControlSession(game),Flat(),bots=bots).insertion
+        insertion.anchors=[(.1,(120000,120000,20000))]
+        insertion.started=100
+        insertion.unplanned.clear()
+        uid=bots.FIRST_UID
+        descent=Descent((120000,120000,20000),(122000,120000,6505),100)
+        insertion.routes[uid]=descent
+        initial=insertion.tick(100)
+        self.assertTrue(any(mid==0x565 for mid,_ in initial))
+        self.assertFalse(any(mid==0x25 for mid,_ in insertion.tick(100.2)))
+        self.assertEqual(bots.actors[uid]['position'],descent.sample(100.2)[0])
+        packets=insertion.tick(101)
+        latest=next(body for mid,body in packets if mid==0x25)
+        self.assertEqual(struct.unpack_from('>3i',latest,10),descent.start)
+        self.assertTrue(any(mid==0x11ec for mid,_ in insertion.tick(101.27)))
+
     def test_aircraft_exit_replays_for_a_reloaded_actor(self):
         game=OfflineGameplay();bots=roster(6)
         population=WorldPopulation(ControlSession(game),Flat(),bots=bots)

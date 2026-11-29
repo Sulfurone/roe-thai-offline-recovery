@@ -275,6 +275,10 @@ class BotRoster:
             elapsed=max(0,now-actor.get('created',self.started))
             attempt=actor.get('retry',0)
             retry=attempt<3 and elapsed>=(1,3,6)[attempt]
+            if retry and self.keep_loaded:
+                gameplay=population.control.gameplay
+                retry=(self.same_team(uid,gameplay.actor_uid)
+                       or math.dist(actor['position'][:2],gameplay.player_position[:2])<=self.LEAVE_RANGE)
             if retry:
                 actor['retry']=attempt+1
                 retried=True

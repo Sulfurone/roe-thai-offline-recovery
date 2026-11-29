@@ -298,18 +298,18 @@ class WorldPopulation:
                 self.terrain.prefetch_roads(position)
             return insertion_replies
         replies.extend(self.unload_far(position))
-        replies.extend(self.landmark_floor_loot(position))
-        replies.extend(self.landmark_loot(position))
+        loot_replies = self.landmark_floor_loot(position) + self.landmark_loot(position)
         cell = position[0] // self.CELL, position[1] // self.CELL
         if self.last_cell_entry is not None and cell not in self.visited:
             previous_cell,entry = self.last_cell_entry
             if previous_cell in self.visited and math.dist(position[:2],entry)<self.MIN_CELL_TRAVEL:
-                # A parachute can cross a grid edge just before touchdown.
+                # A glider can cross a grid edge just before touchdown.
                 # The first group already covers this spot; wait for travel
                 # before building another full set of nearby entities.
                 cell = previous_cell
         if cell in self.visited or len(self.visited) >= 1024:
-            replies.extend(self.upstairs(position))
+            loot_replies.extend(self.upstairs(position))
+            replies.extend(self.nearest_loot_first(loot_replies,position))
             spawned=self.try_peers(position)
             vehicles=self.try_vehicles(position,random.Random(self.seed^cell[0]*73856093^cell[1]*19349663),cell)
             if self.bots is not None and self.insertion is None and not spawned:
@@ -375,17 +375,21 @@ class WorldPopulation:
                         game.inventory.next_uid+=1
                         self.auto_item_ids.add(item.entity)
                         new_loot.append(item)
-            # The transport sends only a limited number per batch. Put all
-            # item types in the same distance order so nearby gear can arrive
-            # with the gun and ammunition, ahead of distant houses.
-            new_loot.sort(key=lambda stack:math.dist(position,stack.position))
-            replies.extend(stack.spawn() for stack in new_loot)
+            loot_replies.extend(stack.spawn() for stack in new_loot)
+        replies.extend(self.nearest_loot_first(loot_replies,position))
         replies.extend(self.try_vehicles(position,rng,cell))
         # Send landing-cell loot before the peer descent batch.
         replies.extend(insertion_replies)
         if self.bots is not None:
             replies.extend(self.try_peers(position,rng))
         return replies
+
+    def nearest_loot_first(self, packets,position):
+        # Interleave landmark and ordinary piles by distance before batching.
+        if not packets:
+            return packets
+        stacks=self.control.gameplay.ground_loot.stacks
+        return sorted(packets,key=lambda packet:math.dist(position,stacks[struct.unpack_from('>Q',packet[1],4)[0]].position))
 
     def try_vehicles(self,position,rng,cell):
         replies=[]
