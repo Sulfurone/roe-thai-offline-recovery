@@ -1066,7 +1066,7 @@ class BotAI:
             replies.append(self.ground_motion(uid,actor,start,point,self.RUN_SPEED,lead=lead))
         return replies
 
-    def tick(self,now=None):
+    def tick(self,now=None,*,quiet=False):
         now=time.monotonic() if now is None else now
         self.events=[]
         dt=min(.5,max(0,now-self.previous_tick)) if self.previous_tick is not None else 0
@@ -1128,7 +1128,7 @@ class BotAI:
             replies.extend(self.offscreen_squads(now))
         if self.mode!='target':replies.extend(self.offscreen_zone(now))
         if self.detailed is not None:
-            replies.extend(self.sync_distant_motion(actors,now))
+            if not quiet:replies.extend(self.sync_distant_motion(actors,now))
             actors=tuple((uid,actor) for uid,actor in actors if uid in self.detailed)
         if not actors:return replies
         sliced=self.bots.count>self.bots.ACTIVE_LIMIT

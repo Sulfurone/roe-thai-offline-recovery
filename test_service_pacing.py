@@ -102,6 +102,12 @@ class ServicePacingTests(unittest.TestCase):
         self.assertFalse(cadence.background_ready(True,1.1))
 
     def test_encrypted_flood_keeps_door_pickup_and_reload_responsive(self):
+        self.run_encrypted_flood()
+
+    def test_landing_loot_and_door_bypass_queued_peer_updates(self):
+        self.run_encrypted_flood(landing=True)
+
+    def run_encrypted_flood(self, *, landing=False):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             from test_control_panel import jeep_template
@@ -132,6 +138,11 @@ class ServicePacingTests(unittest.TestCase):
                 replies = original_tick(population)
                 if replies and not added_burst:
                     added_burst = True
+                    if landing:
+                        game=population.control.gameplay
+                        game.aircraft_continue_route=True
+                        game.aircraft_exit_at=time.monotonic()
+                        game.accept_self_position(game.player_position)
                     return [(0x2b, first_batch_marker)] * 80 + replies + [(0x2c, last_batch_marker)]
                 return replies
 
@@ -180,6 +191,20 @@ class ServicePacingTests(unittest.TestCase):
                     client.sendall(request(0x2a,struct.pack('>I3i',1,325800,271700,6501)))
                     receive_until(0x821,time.monotonic()+2)
                     self.assertEqual(receive_until(0x2b,time.monotonic()+2),first_batch_marker)
+                    if landing:
+                        loot=receive_until(0x821,time.monotonic()+2)
+                        entity,name_size=struct.unpack_from('>QI',loot,4)
+                        position=struct.unpack_from('>3i',loot,16+name_size+10)
+                        pickup=struct.pack('>IIQBHB3iB',entity,0,0,0,0,1,*position,0)
+                        client.sendall(request(0x6f57,struct.pack('>II',17415,1))+request(0x3b63,pickup))
+                        self.assertEqual(receive_until(0x6f55,time.monotonic()+2),struct.pack('>5I',17415,1,1,0,0))
+                        self.assertEqual(struct.unpack('>Q',receive_until(0x82b,time.monotonic()+2))[0],entity)
+                        client.sendall(frame(13))
+                        server.join(4)
+                        self.assertFalse(server.is_alive())
+                        if not errors.empty():raise errors.get()
+                        self.assertIn('"event": "landing_loot_sent"',output.getvalue())
+                        return
                     client.sendall(request(0x6f57,struct.pack('>II',17415,1)))
                     self.assertEqual(receive_until(0x6f55,time.monotonic()+2),struct.pack('>5I',17415,1,1,0,0))
                     pickup=struct.pack('>IIQBHB3iB',0x400001,0,0,0,0,1,325800,271700,6501,0)

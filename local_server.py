@@ -721,6 +721,7 @@ def main():
                 max_loop_seconds=max_background_seconds=max_dispatch_seconds=0.
                 phase_max=dict(position=0.,control=0.,population=0.,world_send=0.,ai=0.,ai_send=0.)
                 pending_world = deque()
+                pending_landing_loot = deque()
                 world_batch_total = 0
                 landing_traffic = None
                 landing_priority = False
@@ -757,6 +758,7 @@ def main():
                     match_scene_sent = False
                     map_load_count = world_batch_total = 0
                     pending_world.clear()
+                    pending_landing_loot.clear()
                     lobby_pushes.clear()
                     cadence = ServiceCadence()
                     landing_traffic = LandingTraffic()
@@ -1057,6 +1059,19 @@ def main():
                             if priority != landing_priority:
                                 landing_priority = priority
                                 emit('landing_traffic',prioritized=priority,position=gameplay.player_position)
+                        sent_landing_loot = False
+                        if (landing_priority and landing_traffic.loot_position is not None
+                                and world_turn and not pending_landing_loot and not writer.pending
+                                and cadence.due('landing_loot')):
+                            pending_landing_loot.extend(population.landing_loot(
+                                landing_traffic.loot_position,time.monotonic()))
+                        if (pending_landing_loot and world_turn and not writer.pending
+                                and select.select([], [connection], [], 0)[1] and cadence.due('world_send')):
+                            loot_batch = [pending_landing_loot.popleft()
+                                          for _ in range(min(LandingTraffic.NEAR_LOOT_BATCH,len(pending_landing_loot)))]
+                            send_application_batch(writer,loot_batch,key)
+                            sent_landing_loot = True
+                            emit('landing_loot_sent',messages=len(loot_batch))
                         if cadence.due('control'):
                             work_counts['control']+=1
                             phase_started=time.monotonic()
@@ -1091,6 +1106,7 @@ def main():
                             for event in combat.tick_events:
                                 emit('bot_combat',**event)
                         if (ai is not None and state=='transport_ready' and loaded_pushes_sent and world_turn
+                                and not sent_landing_loot
                                 and not writer.pending
                                 and cadence.due('ai',interval=.18 if landing_priority else None)
                                 and select.select([], [connection], [], 0)[1]):
@@ -1099,7 +1115,7 @@ def main():
                             replies=[clock_packet] if clock_packet is not None else []
                             events = []
                             if not pending_world:
-                                replies.extend(ai.tick(phase_started))
+                                replies.extend(ai.tick(phase_started,quiet=True) if landing_priority else ai.tick(phase_started))
                                 events = ai.events
                             phase_max['ai']=max(phase_max['ai'],time.monotonic()-phase_started)
                             phase_started=time.monotonic()
@@ -1114,7 +1130,8 @@ def main():
                                 and cadence.due('population')):
                             work_counts['population']+=1
                             phase_started=time.monotonic()
-                            pending_world.extend(population.tick())
+                            packets=(population.tick_landing_peers(phase_started) if landing_priority else population.tick())
+                            pending_world.extend(packets)
                             world_batch_total = len(pending_world)
                             phase_max['population']=max(phase_max['population'],time.monotonic()-phase_started)
                         if (pending_world and world_turn and not writer.pending
@@ -1189,7 +1206,7 @@ def main():
                                                    or population is not None or lobby_pushes or writer.pending
                                                    or args.stop_on_stdin_close):
                             wait=min(.25,max(0,deadline-time.monotonic()))
-                            if pending_world:
+                            if pending_world or pending_landing_loot:
                                 wait=min(wait,ServiceCadence.INTERVALS['world_send'])
                             elif ai is not None and loaded_pushes_sent and not writer.pending:
                                 wait=min(wait,ServiceCadence.INTERVALS['ai'])

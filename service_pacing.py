@@ -9,7 +9,7 @@ import time
 
 
 class ServiceCadence:
-    INTERVALS = dict(position=.05, control=.1, population=.2, world_send=.04, ai=.05, combat=.025,
+    INTERVALS = dict(position=.05, control=.1, population=.2, landing_loot=.2, world_send=.04, ai=.05, combat=.025,
                      zones=.1, capture_flush=1., statistics=5.)
 
     def __init__(self):
@@ -43,6 +43,7 @@ class LandingTraffic:
     """Pace entity updates during the first low approach and touchdown."""
     APPROACH_HEIGHT = 3200
     TOUCHDOWN_HEIGHT = 400
+    LOOT_HEIGHT = 750
     SETTLE_SECONDS = 5.
     MAX_SECONDS = 18.
     INTERVAL = .12
@@ -54,13 +55,15 @@ class LandingTraffic:
         self.approached_at = None
         self.touched_at = None
         self.last_descent = None
+        self.loot_position = None
         self.done = False
 
     def update(self, game, terrain, now):
+        self.loot_position = None
         if self.done or not game.aircraft_continue_route or game.aircraft_exit_at is None:
             return False
-        if (not game.seated and game.actor_ready and game.has_fresh_self_position(now)
-                and self.touched_at is None):
+        fresh = not game.seated and game.actor_ready and game.has_fresh_self_position(now)
+        if fresh and self.touched_at is None:
             x,y,z = game.self_position
             floor = terrain.height_at(x,y)
             if floor is not None and math.isfinite(floor):
@@ -73,6 +76,10 @@ class LandingTraffic:
                         self.last_descent = (z,now)
                     if height <= self.TOUCHDOWN_HEIGHT or now - self.last_descent[1] >= .75:
                         self.touched_at = now
+                    if height <= self.LOOT_HEIGHT:
+                        self.loot_position = game.self_position
+        if fresh and self.touched_at is not None:
+            self.loot_position = game.self_position
         if self.approached_at is None:
             return False
         self.done = (now - self.approached_at >= self.MAX_SECONDS

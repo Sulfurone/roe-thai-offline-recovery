@@ -24,6 +24,26 @@ def roster(count):
 
 
 class BotDescentTests(unittest.TestCase):
+    def test_landing_quiet_period_defers_new_models_but_keeps_landing_pose(self):
+        game=OfflineGameplay(vehicle_config=4,aircraft_continue_route=True,
+                             aircraft_route_end=(409400,204800,75000),aircraft_route_speed=5000)
+        bots=roster(6)
+        insertion=WorldPopulation(ControlSession(game),Flat(),bots=bots).insertion
+        insertion.anchors=[(.1,(120000,120000,75000))]
+        insertion.started=100
+        insertion.unplanned.clear()
+        existing,new=bots.FIRST_UID,bots.FIRST_UID+1
+        descent=Descent((120000,120000,8305),(121000,120000,6505),100)
+        insertion.routes[existing]=descent
+        insertion.tick(100)
+        insertion.routes[new]=descent
+        packets=insertion.tick(102.25,quiet=True)
+        self.assertFalse(any(mid==0x565 for mid,_ in packets))
+        self.assertTrue(any(mid==0x25 and body[35]==1 for mid,body in packets))
+        self.assertFalse(bots.actors[new]['airborne'])
+        self.assertNotIn(new,bots.active)
+        self.assertTrue(any(mid==0x565 for mid,_ in insertion.tick(102.5)))
+
     def test_distant_descent_sends_fewer_waypoints_and_keeps_its_wire_path_contiguous(self):
         game=OfflineGameplay(vehicle_config=4,aircraft_continue_route=True,
                              aircraft_route_end=(409400,204800,75000),aircraft_route_speed=5000)

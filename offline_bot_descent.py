@@ -210,7 +210,7 @@ class BotInsertion:
         actor['descent_sent_at'] = now
         return replies
 
-    def tick(self, now):
+    def tick(self, now, *, quiet=False):
         if self.anchors is None:
             if self.game.route_started is None or self.game.route_origin is None:
                 return []
@@ -232,9 +232,10 @@ class BotInsertion:
                 self.bots.actors[uid] = actor
             ally = self.squads and self.squads.same_team(uid,self.game.actor_uid)
             nearby = ally or math.dist(self.game.player_position[:2],position[:2])<=self.NEARBY_RANGE
-            if uid in spectators and (nearby or phase!=actor.get('descent_phase')
+            interval = (.5 if ally else 2.) if quiet else (0. if nearby else self.DISTANT_UPDATE_INTERVAL)
+            if uid in spectators and (phase!=actor.get('descent_phase')
                     or actor.get('descent_needs_pose') or now>=actor.get('glider_cue_at',math.inf)
-                    or now-actor.get('descent_sent_at',-math.inf)>=self.DISTANT_UPDATE_INTERVAL):
+                    or now-actor.get('descent_sent_at',-math.inf)>=interval):
                 replies.extend(self.move_peer(uid, descent, now))
             actor.update(position=position, airborne=not landed, descent_phase=phase)
             if landed:
@@ -243,6 +244,8 @@ class BotInsertion:
                 actor.pop('descent_wire_position',None)
                 actor.pop('descent_sent_at',None)
                 del self.routes[uid]
+        if quiet:
+            return replies
         replies.extend(self.bots.update_interest(self.game.player_position, now))
         for uid in sorted(self.bots.active - spectators):
             if uid in self.routes and self.bots.actors[uid]['airborne']:

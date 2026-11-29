@@ -33,6 +33,8 @@ class WorldPopulation:
     LANDMARK_CELL=9000
     LANDMARK_PILES=4
     LANDMARK_FLOOR_REACH=7500
+    LANDING_LOOT_REACH=4500
+    LANDING_LOOT_PILES=3
     ROAD_CAR_LIMIT=4
     ROAD_CAR_SPACING=15000
     REMOTE_CAR_LIMIT=6
@@ -59,6 +61,8 @@ class WorldPopulation:
         self.vehicle_retry=None
         self.landmark_cells={}
         self.landmark_floor_spawned=set()
+        self.landing_loot_position=None
+        self.landing_loot_retry_at=0.
         self.upstairs_houses=set()
         self.bots = bots
         self.insertion = (BotInsertion(self) if bots is not None and bots.streamed
@@ -280,6 +284,56 @@ class WorldPopulation:
                                    (spot[0]+50,spot[1],spot[2]))
         game.inventory.next_uid += 1
         return gun, ammo
+
+    def landing_loot(self,position,now):
+        game=self.control.gameplay
+        world=game.ground_loot
+        if (not self.loot or world is None or not world.announced or now<self.landing_loot_retry_at
+                or self.landing_loot_position is not None
+                and math.dist(position[:2],self.landing_loot_position[:2])<2500):
+            return []
+        self.landing_loot_retry_at=now+.4
+        cell=tuple(value//self.CELL for value in position[:2])
+        rng=random.Random(f'{self.seed}:landing-loot:{cell}')
+        prepare=getattr(self.terrain,'loot_placer',None)
+        placer=prepare(position,nearby_first=12) if prepare else None
+        limit=min(self.AUTO_GROUND_CAP,MAX_GROUND_STACKS)
+        pile_size=3 if self.extra_items else 2
+        stacks=[]
+        for _ in range(self.LANDING_LOOT_PILES):
+            if len(world.stacks)+pile_size>limit:
+                break
+            spot=self.choose_spot(position,rng,loot_placer=placer,
+                                  accept=lambda p:math.dist(position[:2],p[:2])<=self.LANDING_LOOT_REACH
+                                  and abs(position[2]-p[2])<=650)
+            if spot is None:
+                break
+            stacks.extend(self.landmark_pile(game,rng,spot))
+        walkable=getattr(self.terrain,'peer_walkable',None)
+        if not stacks and walkable is not None and len(world.stacks)+pile_size<=limit:
+            for _ in range(12):
+                heading=rng.uniform(0,math.tau)
+                radius=rng.uniform(350,1400)
+                px=round(position[0]+radius*math.cos(heading))
+                py=round(position[1]+radius*math.sin(heading))
+                floor=walkable(px,py)
+                if floor is None or abs(floor-position[2])>400:
+                    continue
+                visibility=self.peer_visibility
+                if visibility is not None and visibility.walk((*position[:2],round(floor)+5),(px,py,round(floor)+5)) is None:
+                    continue
+                if any(math.hypot(px-x,py-y)<150 for x,y in self.spots):
+                    continue
+                self.spots.append((px,py))
+                stacks.extend(self.landmark_pile(game,rng,(px,py,round(floor)+10)))
+                break
+        if stacks:
+            self.landing_loot_position=position
+            self.auto_item_ids.update(stack.entity for stack in stacks)
+        return [stack.spawn() for stack in sorted(stacks,key=lambda s:math.dist(position,s.position))]
+
+    def tick_landing_peers(self,now):
+        return self.insertion.tick(now,quiet=True) if self.insertion is not None else []
 
     def tick(self):
         game = self.control.gameplay
