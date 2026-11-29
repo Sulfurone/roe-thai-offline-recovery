@@ -132,9 +132,11 @@ class SquadTests(unittest.TestCase):
         ai.driving.visibility=StaticVisibility(population.terrain,[obstacle])
         self.assertIsNone(ai.driving.destination_step(car_uid,start,0,40,850,5))
         self.assertIsNotNone(ai.driving.destination_step(car_uid,start,0,40,200,5))
-        wall=[(start[0]+450,start[1]+y,start[2]+100,140) for y in range(-600,601,90)]
+        wall=[(start[0]+450,start[1]+y,start[2]+100,140) for y in range(-5000,5001,180)]
         ai.driving.visibility=StaticVisibility(population.terrain,wall)
-        replies=dict(ai.driving.tick(100.25,10,True,lambda *_:False))
+        replies={}
+        for now in (100.25,101.0,101.9):
+            replies.update(dict(ai.driving.tick(now,10,True,lambda *_:False)))
         self.assertIn(0x6544,replies)
         self.assertEqual(struct.unpack_from('>3f',replies[0x6575],26),(0.,0.,0.))
         self.assertEqual(car.vehicle_position,start)

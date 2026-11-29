@@ -41,7 +41,7 @@ from offline_zone_schedule import ZonePlan,ZoneSchedule
 from offline_match_status import SurvivorStatus,actor_kill_count,room_kill_broadcast,survivor_count
 from offline_posture import posture_speed_delta,CROUCH_CM_PER_SECOND,PRONE_CM_PER_SECOND
 from self_position import PositionInstallation,recover_previous
-from service_pacing import ServiceCadence
+from service_pacing import LandingTraffic, ServiceCadence
 from service_log import ServiceLog, CaptureFile
 from service_position import BufferedPositionFeed
 from service_mailbox import BufferedMailbox
@@ -722,6 +722,8 @@ def main():
                 phase_max=dict(position=0.,control=0.,population=0.,world_send=0.,ai=0.,ai_send=0.)
                 pending_world = deque()
                 world_batch_total = 0
+                landing_traffic = None
+                landing_priority = False
                 challenge = os.urandom(16)
                 state = 'await_auth'
                 loaded_pushes_sent = map_pushes_sent = player_pushes_sent = False
@@ -750,12 +752,15 @@ def main():
                     nonlocal environment, weather, control_ready_after, posture_delta_sent, player_kills
                     nonlocal loaded_pushes_sent, map_load_count, map_pushes_sent, player_pushes_sent
                     nonlocal cadence, world_batch_total, match_scene_sent
+                    nonlocal landing_traffic, landing_priority
                     loaded_pushes_sent = map_pushes_sent = player_pushes_sent = False
                     match_scene_sent = False
                     map_load_count = world_batch_total = 0
                     pending_world.clear()
                     lobby_pushes.clear()
                     cadence = ServiceCadence()
+                    landing_traffic = LandingTraffic()
+                    landing_priority = False
                     if observer is not None:
                         observer.feed.take()  # Discard the old map's last position.
 
@@ -1047,6 +1052,11 @@ def main():
                                          sequence=observer.feed.sequence,client_pid=observer.feed.pid)
                                     observer.last_report=time.monotonic()
                             phase_max['position']=max(phase_max['position'],time.monotonic()-phase_started)
+                        if population is not None and loaded_pushes_sent:
+                            priority = landing_traffic.update(gameplay,population.terrain,time.monotonic())
+                            if priority != landing_priority:
+                                landing_priority = priority
+                                emit('landing_traffic',prioritized=priority,position=gameplay.player_position)
                         if cadence.due('control'):
                             work_counts['control']+=1
                             phase_started=time.monotonic()
@@ -1082,7 +1092,7 @@ def main():
                                 emit('bot_combat',**event)
                         if (ai is not None and state=='transport_ready' and loaded_pushes_sent and world_turn
                                 and not writer.pending
-                                and cadence.due('ai')
+                                and cadence.due('ai',interval=.18 if landing_priority else None)
                                 and select.select([], [connection], [], 0)[1]):
                             phase_started=time.monotonic()
                             clock_packet=ai.sync_motion_clock(phase_started)
@@ -1107,10 +1117,15 @@ def main():
                             pending_world.extend(population.tick())
                             world_batch_total = len(pending_world)
                             phase_max['population']=max(phase_max['population'],time.monotonic()-phase_started)
-                        if (pending_world and world_turn and not writer.pending and cadence.due('world_send')
+                        if (pending_world and world_turn and not writer.pending
+                                and cadence.due('world_send',interval=LandingTraffic.INTERVAL if landing_priority else None)
                                 and select.select([], [connection], [], 0)[1]):
                             phase_started=time.monotonic()
-                            replies = [pending_world.popleft() for _ in range(min(WORLD_SEND_BATCH,len(pending_world)))]
+                            if landing_priority:
+                                replies = landing_traffic.world_batch(pending_world,gameplay.ground_loot.stacks,
+                                                                      gameplay.self_position or gameplay.player_position)
+                            else:
+                                replies = [pending_world.popleft() for _ in range(min(WORLD_SEND_BATCH,len(pending_world)))]
                             send_application_batch(writer,replies,key)
                             if not pending_world:
                                 emit('world_population_sent',messages=world_batch_total,

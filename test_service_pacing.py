@@ -1,5 +1,6 @@
 """Packet floods must not multiply background work or delay interactions."""
 import contextlib
+from collections import deque
 import io
 import json
 from pathlib import Path
@@ -14,11 +15,33 @@ from unittest.mock import patch
 
 import local_server
 from offline_population import WorldPopulation
-from service_pacing import ServiceCadence
+from service_pacing import LandingTraffic, ServiceCadence
 from tpdu import decrypt, encrypt, frame, read_frame
 
 
 class ServicePacingTests(unittest.TestCase):
+    def test_landing_traffic_stays_prioritized_until_touchdown_settles(self):
+        from types import SimpleNamespace
+        game = SimpleNamespace(aircraft_continue_route=True,aircraft_exit_at=1,
+                               actor_ready=True,seated=False,self_position=(100,100,9000),
+                               player_position=(100,100,9000),
+                               has_fresh_self_position=lambda now: True)
+        terrain = SimpleNamespace(height_at=lambda x,y: 6500)
+        traffic = LandingTraffic()
+        self.assertTrue(traffic.update(game,terrain,10))
+        game.self_position=game.player_position=(100,100,6800)
+        self.assertTrue(traffic.update(game,terrain,11))
+        self.assertFalse(traffic.update(game,terrain,17))
+
+    def test_landing_world_batch_sends_nearest_ground_items_first(self):
+        from types import SimpleNamespace
+        stacks={1:SimpleNamespace(position=(0,0,6500)),2:SimpleNamespace(position=(500,0,6500)),
+                3:SimpleNamespace(position=(9000,0,6500))}
+        pending=deque([(0x821,struct.pack('>IQ',0,1)+bytes(10)),
+                       (0x821,struct.pack('>IQ',0,3)+bytes(10)),
+                       (0x821,struct.pack('>IQ',0,2)+bytes(10))])
+        result=LandingTraffic().world_batch(pending,stacks,(0,0,6500))
+        self.assertEqual([struct.unpack_from('>Q',body,4)[0] for _,body in result],[1,2,3])
     def test_diagnostic_disk_stall_does_not_hold_gameplay_thread(self):
         from service_log import ServiceLog
         entered=threading.Event()

@@ -1097,6 +1097,7 @@ class BotAI:
                                               rivals and self.rival_ready(uid,now)) is not None)
 
             replies.extend(self.driving.tick(now,self.motion_tick(now),self.mode=='combat',should_dismount))
+            self.events.extend(self.driving.events)
         if self.mode=='combat':
             replies.extend(self.offscreen_fights(now))
             replies.extend(self.offscreen_squads(now))

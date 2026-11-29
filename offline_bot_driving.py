@@ -12,6 +12,9 @@ DRIVE_MAX_SPEED = 1400
 CAR_HALF_WIDTH = 165
 CAR_CLEARANCE = 75
 CAR_LOOKAHEAD = 850
+CAR_CRAWL_LOOKAHEAD = 325
+CAR_BLOCKED_WAIT = 1.5
+CAR_STALLED_WAIT = 7.
 
 
 def remote_car_motion(uid, tick, position, velocity, heading):
@@ -33,6 +36,10 @@ class Trip:
     height_offset: float
     heading: float
     speed: float = 0.
+    blocked_at: float | None = None
+    progress_at: float = 0.
+    distance_to_goal: float = math.inf
+    detour_side: int = 1
 
 
 class BotDriving:
@@ -43,6 +50,7 @@ class BotDriving:
         self.visibility = visibility
         self.trips = {}
         self.retry_at = {}
+        self.events = []
 
     def approach(self, uid, destination, now):
         point = self.bots.actors[uid]['position']
@@ -68,7 +76,8 @@ class BotDriving:
                 or not self.visibility.clear((*start[:2], start[2] + 100), (*end[:2], end[2] + 100))):
             return []
         heading = math.atan2(destination[1] - end[1], destination[0] - end[0])
-        self.trips[uid] = Trip(car.vehicle_uid, destination, now, now, end[2] - floor, heading)
+        self.trips[uid] = Trip(car.vehicle_uid, destination, now, now, end[2] - floor, heading,
+                               progress_at=now, distance_to_goal=math.dist(end[:2],destination[:2]))
         self.control.bot_drivers[car.vehicle_uid] = uid
         actor['vehicle_config'] = car.vehicle_config
         actor.pop('ground_wire_position', None)
@@ -111,10 +120,14 @@ class BotDriving:
                 return None
         return end
 
-    def park(self, uid, car, trip, now, tick):
+    def park(self, uid, car, trip, now, tick, reason):
         del self.trips[uid]
         self.control.bot_drivers.pop(trip.vehicle, None)
         self.retry_at[uid] = now + 20
+        self.events.append(dict(action='bot_parked',uid=uid,vehicle_uid=trip.vehicle,reason=reason,
+                                driving_seconds=round(now-trip.started,2),
+                                remaining_cm=round(math.dist(car.vehicle_position[:2],trip.destination[:2]))
+                                if car is not None else None))
         actor = self.bots.actors.get(uid)
         if car is None:
             if actor is not None:
@@ -132,14 +145,34 @@ class BotDriving:
         return [remote_car_motion(trip.vehicle, tick, car.vehicle_position, (0., 0., 0.), trip.heading),
                 car.leave_notice(uid, seat=1, position=position), car.owner_sync(0)]
 
+    def route_step(self, trip, start, desired, remaining, speed, elapsed):
+        turn = math.remainder(desired-trip.heading,math.tau)
+        aim = trip.heading + max(-.65,min(.65,turn))
+        side = trip.detour_side
+        for angle, pace, offsets in (
+                (aim,speed,(0., .38*side, -.38*side, .68*side, -.68*side)),
+                (trip.heading,min(speed,350),(0., .45*side, -.45*side, .9*side, -.9*side, 1.35*side, -1.35*side))):
+            distance = pace*elapsed
+            preview = CAR_LOOKAHEAD if pace == speed else CAR_CRAWL_LOOKAHEAD
+            lookahead = max(distance,min(preview,remaining-450))
+            for offset in offsets:
+                heading = angle+offset
+                end = self.destination_step(trip.vehicle,start,heading,distance,lookahead,trip.height_offset)
+                if end is not None:
+                    if offset:
+                        trip.detour_side = 1 if offset>0 else -1
+                    return end,heading,pace
+        return None
+
     def tick(self, now, tick, enabled, should_dismount):
         replies = []
+        self.events = []
         for uid, trip in tuple(self.trips.items()):
             car = self.control.vehicles.get(trip.vehicle)
             actor = self.bots.actors.get(uid)
             if (not enabled or car is None or actor is None or not self.bots.visible(uid)
-                    or not self.bots.vitals[uid].current or now - trip.started >= 45):
-                replies.extend(self.park(uid, car, trip, now, tick))
+                    or not self.bots.vitals[uid].current):
+                replies.extend(self.park(uid, car, trip, now, tick,'inactive'))
                 continue
             elapsed = now - trip.last_update
             if elapsed < .18:
@@ -149,23 +182,28 @@ class BotDriving:
             start = car.vehicle_position
             dx, dy = (trip.destination[i] - start[i] for i in range(2))
             remaining = math.hypot(dx, dy)
-            if remaining <= 550 or should_dismount(uid, start):
-                replies.extend(self.park(uid, car, trip, now, tick))
+            reason = 'arrived' if remaining<=550 else should_dismount(uid,start)
+            if reason:
+                replies.extend(self.park(uid, car, trip, now, tick,reason))
                 continue
-            desired = math.atan2(dy, dx)
-            turn = max(-.65, min(.65, math.remainder(desired - trip.heading, math.tau)))
+            if remaining <= trip.distance_to_goal-250:
+                trip.distance_to_goal = remaining
+                trip.progress_at = now
+            elif now-trip.progress_at >= CAR_STALLED_WAIT:
+                replies.extend(self.park(uid, car, trip, now, tick,'no_progress'))
+                continue
             speed = min(DRIVE_MAX_SPEED, trip.speed + 560 * elapsed, max(260, remaining - 450))
-            distance = speed * elapsed
-            lookahead = max(distance, min(CAR_LOOKAHEAD, remaining - 450))
-            for offset in (0., .38, -.38, .68, -.68):
-                heading = trip.heading + turn + offset
-                end = self.destination_step(trip.vehicle, start, heading, distance, lookahead,
-                                            trip.height_offset)
-                if end is not None:
-                    break
-            if end is None:
-                replies.extend(self.park(uid, car, trip, now, tick))
+            step = self.route_step(trip,start,math.atan2(dy,dx),remaining,speed,elapsed)
+            if step is None:
+                if trip.blocked_at is None:
+                    trip.blocked_at = now
+                    trip.speed = 0
+                    replies.append(remote_car_motion(trip.vehicle,tick,start,(0.,0.,0.),trip.heading))
+                elif now-trip.blocked_at>=CAR_BLOCKED_WAIT:
+                    replies.extend(self.park(uid, car, trip, now, tick,'blocked'))
                 continue
+            end,heading,speed = step
+            trip.blocked_at = None
             velocity = tuple((b - a) / elapsed for a, b in zip(start, end))
             car.vehicle_position = actor['position'] = end
             actor['heading'] = trip.heading = heading
