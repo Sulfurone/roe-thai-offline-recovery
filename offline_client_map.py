@@ -94,6 +94,7 @@ def read_scene(path, suffix):
 class ThaiClientMap:
     # Landings recorded on this map include playable quays around 6487–6493 cm.
     zone_landing_min_height = 6480
+    bot_water_height = 6500  # Coastal water plane used by local bot routing, in centimetres.
     landmark_floor_spots = LANDMARK_FLOOR_SPOTS
 
     def __init__(self, heightfield, road, houses, doors):

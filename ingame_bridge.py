@@ -57,6 +57,10 @@ class IngameMailbox:
                     command = dict(action=action, config=ident, distance=distance)
                 elif action=='bots':
                     command=dict(action=action,mode=ident)
+                elif action=='bot_settings':
+                    command=dict(action=action,damage=ident,accuracy=value)
+                elif action=='time':
+                    command=dict(action=action,hour=ident)
                 else:
                     raise ValueError('未知指令')
                 self.command_ids[hub.enqueue(command)] = seq
@@ -71,8 +75,12 @@ class IngameMailbox:
         seq, status, message = self.last_result
         message = message.replace('\n', ' ').replace('\r', ' ')[:240]
         body = f'token={self.token}\nready={int(snapshot["ready"])}\nseq={seq}\nstatus={status}\nmessage={message}\n'
-        for field in ('seated','weapons_enabled','vehicles_enabled'):
+        for field in ('seated','weapons_enabled','vehicles_enabled','clock_enabled'):
             body+=f'{field}={int(snapshot.get(field,False))}\n'
+        for field in ('hour','bot_damage','bot_accuracy'):
+            value=snapshot.get(field)
+            if value is not None:
+                body+=f'{field}={value}\n'
         body+='bots_enabled='+str(int(snapshot.get('bots_enabled',False)))+'\nbot_mode='+str(snapshot.get('bot_mode') or '')+'\n'
         body+='bots_total='+str(snapshot.get('bots_total',0))+'\nbots_alive='+str(snapshot.get('bots_alive',0))+'\n'
         for key in ('round_state','round_placement','round_size'):

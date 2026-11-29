@@ -18,7 +18,9 @@ PYTHON = ROOT / 'runtime' / 'python' / 'python.exe'
 DISCLAIMER = ROOT / 'DISCLAIMER.txt'
 sys.path.insert(0,str(ROOT / 'recovery' if (ROOT / 'recovery').is_dir() else ROOT.parent))
 from ingame_client import MailboxClient
-from offline_control import AMMO_NAMES, BOT_MODE_NAMES, WEATHER_NAMES, WEAPON_NAMES
+from offline_bot_ai import BotAI
+from offline_control import (AMMO_NAMES, CONTROL_CAPABILITIES, MAX_BOT_ACCURACY, MAX_BOT_DAMAGE,
+                             SEATED_CONTROLS, WEATHER_NAMES, WEAPON_NAMES)
 from offline_items import SPAWNABLE_EXTRA_ITEMS
 from offline_vehicles import SPAWNABLE_LAND_VEHICLES
 from offline_weapons import WEAPONS
@@ -99,7 +101,7 @@ class MatchControls:
         weather,weapon,equipment,vehicle,bots=(tk.Frame(self.tabs,bg=PANEL) for _ in range(5))
         self.pages=tuple(zip((weather,weapon,equipment,vehicle,bots),
                              (('天气','Weather'),('武器','Weapons'),('装备','Equipment'),
-                              ('载具','Vehicles'),('机器人','Bots'))))
+                              ('载具','Vehicles'),('人机伤害','Bot damage'))))
         for page,_ in self.pages:self.tabs.add(page)
 
         weather_en=('Default','Clear','Light rain','Heavy rain','Thunderstorm','Lightning','Overcast',
@@ -110,6 +112,8 @@ class MatchControls:
         transition=self.number(weather,('过渡时间（秒）','Transition (seconds)'),15,0,600)
         self.action(weather,('应用天气','Apply weather'),'weather',
                     lambda:dict(weather_id=weather_choice(),transition=int(transition.get())))
+        hour=self.number(weather,('游戏时间（整点）','Game time (hour)'),12,0,23)
+        self.action(weather,('应用时间','Apply game time'),'time',lambda:dict(hour=int(hour.get())))
 
         self.gun=self.choice(weapon,('武器','Weapon'),WEAPON_NAMES,WEAPON_NAMES.values(),10201)
         count=self.number(weapon,('武器数量','Weapons'),1,1,5)
@@ -137,9 +141,11 @@ class MatchControls:
         self.action(vehicle,('刷新车辆','Spawn vehicle'),'vehicle',
                     lambda:dict(config=car(),distance=int(car_distance.get())))
 
-        mode=self.choice(bots,('行为模式','Behavior'),BOT_MODE_NAMES,
-                         ('Stationary targets','Patrol without returning fire','Combat'),1)
-        self.action(bots,('应用人机模式','Apply bot behavior'),'bots',lambda:dict(mode=mode()))
+        damage=self.number(bots,('对玩家伤害（每发）','Damage to player per hit'),BotAI.DAMAGE,0,MAX_BOT_DAMAGE)
+        accuracy=self.number(bots,('瞄准准度（0–100）','Aim accuracy (0–100)'),BotAI.ACCURACY,0,MAX_BOT_ACCURACY)
+        self.action(bots,('应用人机设置','Apply bot settings'),'bot_settings',
+                    lambda:dict(damage=int(damage.get()),accuracy=int(accuracy.get())))
+        self.settings_entries={'hour':hour,'bot_damage':damage,'bot_accuracy':accuracy}
         self.detail=tk.Label(parent,bg=PANEL,fg=MUTED,font=(FONT,9),anchor='w',
                              justify='left',wraplength=375)
         self.detail.pack(fill='x',padx=12,pady=(4,8))
@@ -193,7 +199,11 @@ class MatchControls:
     def poll(self):
         if self.client is not None:
             try:
-                self.snapshot=self.client.state()
+                snapshot=self.client.state()
+                for name,entry in self.settings_entries.items():
+                    if name in snapshot and snapshot[name]!=self.snapshot.get(name):
+                        entry.set(snapshot[name])
+                self.snapshot=snapshot
             except (OSError,ValueError):
                 self.snapshot={}
         self.refresh()
@@ -224,11 +234,10 @@ class MatchControls:
             if len(point)==3 and all(v.lstrip('-').isdigit() for v in point):
                 status+='  ·  X {:.0f} / Y {:.0f} m'.format(*(int(v)/100 for v in point[:2]))
         self.status.configure(text=status)
-        switches={'weapon':'weapons_enabled','item':'weapons_enabled',
-                  'vehicle':'vehicles_enabled','bots':'bots_enabled'}
         for button,action in self.actions:
-            enabled=(ready and not busy and state.get(switches.get(action),'1')=='1'
-                     and (not seated or action in ('weather','bots')))
+            capability=CONTROL_CAPABILITIES.get(action)
+            enabled=(ready and not busy and (capability is None or state.get(capability)=='1')
+                     and (not seated or action in SEATED_CONTROLS))
             button.state(('!disabled',) if enabled else ('disabled',))
         detail=self.result
         if detail is None and busy:detail=self.word(('等待游戏回应…','Waiting for the game…'))
@@ -241,8 +250,10 @@ class MatchControls:
                 ammo=AMMO_NAMES[spec.ammunition]
                 if self.language.get() and spec.ammunition==30004:ammo='12 gauge'
                 detail=self.word(('{} · 默认弹匣 {} 发','{} · {} rounds per magazine')).format(ammo,spec.capacity)
-            elif page in (3,4):
-                detail=self.nearby(state,'vehicles' if page==3 else 'peers',point)
+            elif page==3:
+                detail=self.nearby(state,'vehicles',point)
+            elif page==4:
+                detail=self.word(('准度越高，平时瞄准的偏差越小。','Higher accuracy reduces normal aiming error.'))
         if not detail:detail=self.word(('Alt+Tab 在游戏和启动器之间切换。','Alt+Tab between the game and launcher.'))
         self.detail.configure(text=detail)
 

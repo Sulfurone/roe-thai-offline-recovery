@@ -703,6 +703,7 @@ def main():
             mailbox = BufferedMailbox(mailbox, control)
             resources.callback(mailbox.close)
         number = 0
+        bot_settings = None
         while time.monotonic() < deadline and not stop_requested.is_set():
             try:
                 connection, _ = listener.accept()
@@ -812,7 +813,9 @@ def main():
                         auto_exit_after=aircraft_exit_after) if args.gameplay_prototype else None
                     control_session = ControlSession(gameplay, control_vehicle_body,
                         client_boarding=args.control_client_boarding,
-                        exit_visibility=bot_visibility) if control or args.world_populate else None
+                        exit_visibility=bot_visibility,
+                        clock_enabled=args.world_body_file is None or args.world_time_tail_bytes is not None
+                        ) if control or args.world_populate else None
                     squad_mode = args.world_bot_squads and (lobby is None or lobby.in_team)
                     auto_fill = lobby is None or lobby.auto_fill
                     bot_count = args.world_bots
@@ -841,6 +844,8 @@ def main():
                                WorldParcels(gameplay) if supply_template is not None else None)
                     if ai is not None:
                         bots.death_parcel = parcels.drop
+                        if bot_settings is not None:
+                            ai.bullet_damage,ai.accuracy=bot_settings
                     if control_session is not None:control_session.bot_ai=ai
                     if control_session is not None and combat is not None:
                         from offline_vehicle_impacts import VehicleImpacts
@@ -958,6 +963,7 @@ def main():
                         clock_id,clock_body=packet
                         response=struct.pack('>IHI',1,clock_id,clock_id)+clock_body
                         send(writer,0,body=encrypt(response,key))
+                        if control_session is not None:control_session.hour=environment.hour
                         emit('environment_clock_sent',message_id=clock_id,
                              hour=args.environment_hour,trigger='player-ready',
                              ready_delay=args.environment_ready_delay,
@@ -978,6 +984,7 @@ def main():
                              ready_delay=args.environment_weather_ready_delay,
                              position_reports=weather.position_reports)
                 def send_control_commands():
+                    nonlocal bot_settings
                     if control is None:
                         return
                     snapshot = control_session.snapshot()
@@ -1003,6 +1010,14 @@ def main():
                                 send(writer, 0, body=encrypt(response, key))
                             if item['action'] == 'weather' and weather is not None:
                                 weather.sent = True
+                            if item['action'] == 'time':
+                                if environment is not None:environment.sent = True
+                                _, clock_body = replies[0]
+                                hour,timestamp=struct.unpack('>II',clock_body)
+                                emit('environment_clock_sent',message_id=0x4816,hour=hour,
+                                     timestamp=timestamp,trigger='control')
+                            if item['action'] == 'bot_settings':
+                                bot_settings=ai.bullet_damage,ai.accuracy
                             if item['action']=='weather' and match_weather is not None:
                                 match_weather.manual(time.monotonic(),item['weather_id'],item['transition'])
                             control.finish(item['id'], 'sent', description)
@@ -1495,6 +1510,7 @@ def main():
                                 clock_id, clock_body = environment_clock(args.environment_hour)
                                 response = struct.pack('>IHI', 1, clock_id, clock_id) + clock_body
                                 send(writer, 0, body=encrypt(response, key))
+                                if control_session is not None:control_session.hour=args.environment_hour
                                 emit('environment_clock_sent', message_id=clock_id,
                                      hour=args.environment_hour,
                                      trigger='load',

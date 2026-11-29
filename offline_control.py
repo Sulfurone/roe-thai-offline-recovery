@@ -25,6 +25,12 @@ WEAPON_NAMES = dict(zip(sorted(WEAPONS), (
 AMMO_NAMES = {30001: '5.56 mm', 30002: '7.62 mm', 30003: '9 mm',
               30004: '12 号霰弹', 30005: '.45 ACP', 30006: '.50'}
 BOT_MODE_NAMES={0:'静止练习靶',1:'巡逻（不反击）',2:'对战（会反击）'}
+MAX_BOT_DAMAGE = 1000
+MAX_BOT_ACCURACY = 100
+CONTROL_CAPABILITIES = {'weapon':'weapons_enabled','item':'weapons_enabled',
+                        'vehicle':'vehicles_enabled','bots':'bots_enabled',
+                        'bot_settings':'bots_enabled','time':'clock_enabled'}
+SEATED_CONTROLS = frozenset(('weather','time','bots','bot_settings'))
 
 
 def integer(data, name, minimum, maximum, default=None):
@@ -41,6 +47,15 @@ def validate_command(data):
     if action=='bots':
         if set(data)-{'action','mode'}:raise ValueError('未知机器人参数')
         return dict(action=action,mode=integer(data,'mode',0,2))
+    if action == 'bot_settings':
+        if set(data) - {'action','damage','accuracy'}:
+            raise ValueError('未知人机设置参数')
+        return dict(action=action, damage=integer(data,'damage',0,MAX_BOT_DAMAGE),
+                    accuracy=integer(data,'accuracy',0,MAX_BOT_ACCURACY))
+    if action == 'time':
+        if set(data) - {'action','hour'}:
+            raise ValueError('未知游戏时间参数')
+        return dict(action=action, hour=integer(data,'hour',0,23))
     if action == 'weather':
         if set(data) - {'action', 'weather_id', 'transition'}:
             raise ValueError('未知天气参数')
@@ -91,7 +106,7 @@ class ControlHub:
         self.events = deque(maxlen=20)
         self.state = dict(connected=False, ready=False, seated=False, position=None,
                           weather_id=None, ground_items=0, vehicles=[],
-                          weapons_enabled=False, vehicles_enabled=False,bots_enabled=False)
+                          weapons_enabled=False, vehicles_enabled=False,bots_enabled=False,clock_enabled=False)
 
     def update(self, **values):
         with self.lock:
@@ -118,9 +133,9 @@ class ControlHub:
             if not self.state['connected'] or not self.state['ready']:
                 raise RuntimeError('等待游戏进入地图后再操作')
             action = command['action']
-            if action not in ('weather','bots') and self.state['seated']:
+            if action not in SEATED_CONTROLS and self.state['seated']:
                 raise RuntimeError('请先离开载具，再刷新物品')
-            capability = {'weapon': 'weapons_enabled','item':'weapons_enabled', 'vehicle': 'vehicles_enabled','bots':'bots_enabled'}.get(command['action'])
+            capability = CONTROL_CAPABILITIES.get(action)
             if capability and not self.state[capability]:
                 raise RuntimeError('当前入口未启用此功能，请使用控制台专用入口')
             if len(self.pending) >= 24:

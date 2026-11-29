@@ -99,16 +99,21 @@ class ControlPanelSessionTests(unittest.TestCase):
                         time.sleep(.05)
                     self.assertTrue(state['ready'])
                     for action in ({'action': 'weather', 'weather_id': 12, 'transition': 15},
+                                   {'action': 'time', 'hour': 21},
                                    {'action': 'weapon', 'template': 10202, 'ammo': 120},
                                    {'action': 'vehicle', 'config': 101}):
                         self.assertEqual(request_http('POST', action, token)[0], 202)
-                    packets = [receive() for _ in range(6)]
-                    self.assertEqual([message for message, _ in packets], [0x4817, 0x821, 0x821, 0x654b, 0x6554, 0x656e])
+                    packets = [receive() for _ in range(7)]
+                    self.assertEqual([message for message, _ in packets], [0x4817, 0x4816, 0x821, 0x821, 0x654b, 0x6554, 0x656e])
                     self.assertEqual(packets[0][1], struct.pack('>4I', 0, 12, 15, 0))
+                    hour, timestamp = struct.unpack('>II', packets[1][1])
+                    self.assertEqual(hour, 21)
+                    self.assertLess(abs(timestamp-time.time()), 3)
                     _, state = request_http()
                     self.assertEqual(state['ground_items'], 3)
                     self.assertEqual(len(state['vehicles']), 1)
                     self.assertEqual(state['weather_id'], 12)
+                    self.assertEqual(state['hour'], 21)
                     client.sendall(frame(13))
                 thread.join(5)
                 self.assertFalse(thread.is_alive())

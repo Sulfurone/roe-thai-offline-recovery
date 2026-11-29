@@ -15,6 +15,10 @@ from offline_peer_messages import ACTOR_DOWNED, actor_status
 from offline_vitals import Vitals
 POSITION_MARKER = struct.pack('>3i',123456,234567,34567)
 PEER_TICK_MS = 50
+# The trajectory action values are distinct from the 0x2B actor status values.
+MOTION_STAND = 1
+MOTION_SWIM = 6
+MOTION_FLOAT = 7
 
 
 def peer_clock(tick):
@@ -207,6 +211,7 @@ class BotRoster:
             self.active.add(uid)
             actor=self.actors[uid]
             actor.update(created=now,retry=0)
+            actor.pop('swim_motion_action',None)
             actor['activation']=actor.get('activation',0)+1
             replies.extend(self.announce(uid))
         return replies
@@ -285,6 +290,7 @@ class BotRoster:
                 retry=False
             if retry:
                 actor['retry']=attempt+1
+                actor.pop('swim_motion_action',None)
                 retried=True
                 retries_sent+=1
                 if actor.get('airborne'):

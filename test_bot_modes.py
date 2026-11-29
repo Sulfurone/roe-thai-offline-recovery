@@ -9,13 +9,70 @@ from unittest.mock import patch
 
 from test_bot_ai import setup
 from control_actions import ControlSession
+from offline_bots import MOTION_FLOAT, MOTION_STAND, MOTION_SWIM
 from offline_control import ControlHub,validate_command
 from offline_bot_navigation import ZoneDetour, ZoneNavigation
+from offline_visibility import StaticVisibility
 from ingame_bridge import IngameMailbox
 from ingame_client import MailboxClient,bot_hint
 
 
 class BotModeTests(unittest.TestCase):
+    def test_circle_route_swims_when_there_is_no_dry_crossing(self):
+        class River:
+            width=22400
+            bot_water_height=6500
+            dry_crossing=False
+            def height_at(self,x,y):return 5000 if 6400<=x<12800 and (not self.dry_crossing or y<12800) else 6500
+
+        start=(4800,11200,6505)
+        target=(17600,11200,6505)
+        for dry_crossing in (False,True):
+            terrain=River()
+            terrain.dry_crossing=dry_crossing
+            navigation=ZoneNavigation(terrain)
+            navigation.prepare(target[:2])
+            while navigation.frontier:navigation.advance()
+            point=start
+            route=[]
+            for _ in range(10):
+                point=navigation.waypoint(point,target)
+                route.append(point)
+                if point==target:break
+            self.assertEqual(route[-1],target)
+            self.assertEqual(any(6400<=x<12800 and z==6415 for x,_,z in route),not dry_crossing)
+
+    def test_swim_movement_enters_floats_and_leaves_the_water(self):
+        class Creek:
+            bot_water_height=6500
+            def height_at(self,x,y):return max(6100,6500-max(0,min(x-6000,7200-x)))
+
+        game,bots,ai,uid=setup()
+        ai.population.terrain=Creek()
+        ai.visibility=StaticVisibility(ai.population.terrain,[])
+        bots.actors[uid]['position']=(5980,10000,6505)
+        ai.brain_for(uid,100)
+        ai.previous_tick=100
+        destination=(7350,10000,6505)
+        transitions=[]
+        floated=False
+        for _ in range(40):
+            ai.previous_tick+=.2
+            packets=ai.walk_towards(uid,destination,.2,speed=ai.RUN_SPEED,arrival=10)
+            for mid,body in packets:
+                if mid==0x25 and body[35]:
+                    transitions.append(body[35])
+                    if body[35]==MOTION_SWIM:
+                        self.assertEqual(struct.unpack_from('>H',body,8)[0],ai.SWIM_SPEED)
+            if transitions==[MOTION_SWIM] and not floated:
+                _,body=ai.stop_walking(uid)[0]
+                self.assertEqual(body[22],MOTION_FLOAT)
+                floated=True
+        self.assertEqual(transitions,[MOTION_SWIM,MOTION_SWIM,MOTION_STAND])
+        self.assertEqual(bots.actors[uid]['position'],destination)
+        blocked=StaticVisibility(Creek(),[(6500,10000,6500,150)])
+        self.assertIsNone(blocked.travel((6200,10000,6415),(6800,10000,6415)))
+
     def test_full_roster_migrates_and_keeps_nearby_motion_buffered(self):
         from test_bot_squads import setup as squad_setup
         game,bots,_,ai,_=squad_setup(63)
@@ -382,6 +439,40 @@ class BotModeTests(unittest.TestCase):
         for command in ({'action':'bots','mode':3},{'action':'bots','mode':True},{'action':'bots','mode':1,'count':100}):
             with self.assertRaises(ValueError):validate_command(command)
         with self.assertRaises(ValueError):ControlSession(g).execute(dict(action='bots',mode=1))
+
+    def test_mailbox_changes_damage_and_aim_without_recreating_bots(self):
+        game,bots,ai,uid=setup()
+        control=ControlSession(game,clock_enabled=True)
+        control.bot_ai=ai
+        with tempfile.TemporaryDirectory() as folder:
+            mailbox=IngameMailbox(folder)
+            hub=ControlHub()
+            client=MailboxClient(mailbox.directory)
+            hub.update(**control.snapshot())
+            mailbox.publish(hub.snapshot())
+            for action in (dict(action='bot_settings',damage=40,accuracy=100),dict(action='time',hour=0)):
+                seq=client.send(action)
+                mailbox.poll(hub)
+                command=hub.take()
+                self.assertEqual({key:command[key] for key in action},action)
+                replies,message=control.execute(command)
+                if action['action']=='time':self.assertEqual((replies[0][0],replies[0][1][:4]),(0x4816,bytes(4)))
+                hub.finish(command['id'],'sent',message)
+                hub.update(**control.snapshot())
+                mailbox.publish(hub.snapshot())
+                state=client.state()
+                self.assertEqual(state['seq'],str(seq))
+            self.assertEqual((state['bot_damage'],state['bot_accuracy'],state['hour']),('40','100','0'))
+        game.inventory=None
+        ai.damage_player(uid,(*game.player_position[:2],game.player_position[2]+90))
+        self.assertEqual(game.vitals.current,960)
+        ai.AIM_ERROR_DEGREES=1.2
+        with patch.object(ai.rng,'uniform',return_value=0) as choose:
+            ai.aim_at((100,100,100),(200,100,100))
+        choose.assert_called_once_with(-.3,.3)
+        for command in (dict(action='bot_settings',damage=-1,accuracy=100),
+                        dict(action='bot_settings',damage=40,accuracy=101),dict(action='time',hour=24)):
+            with self.assertRaises(ValueError):validate_command(command)
 
 
 if __name__=='__main__':unittest.main()

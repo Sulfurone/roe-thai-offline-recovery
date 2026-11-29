@@ -6,7 +6,7 @@ import random
 import time
 
 from offline_control import WEATHER_NAMES, WEAPON_NAMES, BOT_MODE_NAMES, validate_command
-from offline_environment import environment_weather
+from offline_environment import environment_clock, environment_weather
 from offline_gameplay import OfflineGameplay, TYPED_VEHICLE_UID
 from offline_bots import BotRoster
 from offline_ground_loot import MAX_GROUND_STACKS
@@ -43,7 +43,7 @@ class ControlSession:
     EXIT_RETRY_WINDOW = 2.0
     EXIT_RETRY_INTERVAL = .15
 
-    def __init__(self, gameplay=None, vehicle_template=None,client_boarding=False,exit_visibility=None):
+    def __init__(self, gameplay=None, vehicle_template=None,client_boarding=False,exit_visibility=None,*,clock_enabled=False):
         self.gameplay = gameplay
         self.vehicle_template = vehicle_template
         self.vehicles = {}
@@ -63,6 +63,8 @@ class ControlSession:
         self.last_exit_event=None
         self.vehicle_impacts=None
         self.weather_id = None
+        self.clock_enabled = clock_enabled
+        self.hour = None
         self.placement_map = None
         self.placement_random = random.Random()
         if vehicle_template is not None:
@@ -81,11 +83,14 @@ class ControlSession:
                     seated=bool(game and game.seated),
                     position=list(game.player_position) if game and game.actor_ready and position_ready else None,
                     weather_id=self.weather_id,
+                    clock_enabled=self.clock_enabled, hour=self.hour,
                     ground_items=len(game.ground_loot.stacks) if game and game.ground_loot else 0,
                     weapons_enabled=bool(game and game.ground_loot),
                     vehicles_enabled=bool(game and self.vehicle_template),
                     bots_enabled=self.bot_ai is not None,
                     bot_mode=self.bot_ai.mode if self.bot_ai else None,
+                    bot_damage=self.bot_ai.bullet_damage if self.bot_ai else None,
+                    bot_accuracy=self.bot_ai.accuracy if self.bot_ai else None,
                     bots_total=bots.count if bots else 0,
                     bots_alive=sum(hp.current>0 for hp in bots.vitals.values()) if bots else 0,
                     round_state=self.round_result.state if self.round_result else None,
@@ -114,6 +119,17 @@ class ControlSession:
             if self.bot_ai is None:raise ValueError('当前入口未启用机器人')
             mode=command['mode']
             return self.bot_ai.set_mode(self.bot_ai.MODES[mode]),'机器人模式：'+BOT_MODE_NAMES[mode]
+        if command['action']=='bot_settings':
+            if self.bot_ai is None:raise ValueError('当前入口未启用人机')
+            self.bot_ai.bullet_damage=command['damage']
+            self.bot_ai.accuracy=command['accuracy']
+            return [], f"已应用人机伤害 {command['damage']} 点，准度 {command['accuracy']}"
+        if command['action'] == 'time':
+            if not self.clock_enabled:raise ValueError('当前入口未同步游戏时钟')
+            hour=command['hour']
+            packet=environment_clock(hour)
+            self.hour=hour
+            return [packet], f'已将游戏时间设为 {hour:02d}:00'
         if command['action'] == 'weather':
             self.weather_id = command['weather_id']
             return [environment_weather(self.weather_id, command['transition'])], f"已发送{WEATHER_NAMES[self.weather_id]}，过渡 {command['transition']} 秒"

@@ -4,6 +4,27 @@ import math
 import time
 
 
+SWIM_COST = 2.8
+
+
+def foot_surface(terrain, height):
+    if height is None or not math.isfinite(height):
+        return None
+    water = getattr(terrain,'bot_water_height',None)
+    if water is None:
+        return (height+5,False) if height>=6500 else None
+    if height<=water-100:
+        return water-85,True
+    return height+5,False
+
+
+def is_swimming(terrain, point):
+    if getattr(terrain,'bot_water_height',None) is None:
+        return False
+    surface=foot_surface(terrain,terrain.height_at(*point[:2]))
+    return surface is not None and surface[1] and abs(point[2]-surface[0])<=65
+
+
 class ZoneNavigation:
     """Share one terrain route map for all bots heading to the same circle."""
 
@@ -27,8 +48,21 @@ class ZoneNavigation:
 
     def height(self, node):
         if node not in self.heights:
-            self.heights[node] = self.terrain.height_at(*self.point(node))
+            self.heights[node] = foot_surface(self.terrain,self.terrain.height_at(*self.point(node)))
         return self.heights[node]
+
+    def edge_cost(self, start, end, first, last):
+        if first is None or last is None:
+            return math.inf
+        middle=foot_surface(self.terrain,self.terrain.height_at(*((a+b)/2 for a,b in zip(start,end))))
+        if middle is None:
+            return math.inf
+        distance=math.dist(start,end)
+        slopes=(abs(first[0]-middle[0]),abs(middle[0]-last[0]))
+        if max(slopes)>.32*distance or abs(first[0]-last[0])>.55*distance:
+            return math.inf
+        swim_fraction=(first[1]+2*middle[1]+last[1])/4
+        return distance*(1+swim_fraction*(SWIM_COST-1))+2*sum(slopes)
 
     def prepare(self, target):
         if target == self.target:
@@ -41,8 +75,7 @@ class ZoneNavigation:
         candidates = [(x+dx,y+dy) for dx in range(-2,3) for dy in range(-2,3)
                       if 0<=x+dx<self.cells and 0<=y+dy<self.cells]
         for node in sorted(candidates,key=lambda node:math.dist(self.point(node),target)):
-            height = self.height(node)
-            if height is not None and math.isfinite(height) and height >= 6500:
+            if self.height(node) is not None:
                 heapq.heappush(self.frontier,(0.,node,None))
                 self.costs[node]=0.
                 break
@@ -56,23 +89,14 @@ class ZoneNavigation:
             if node in self.routes:
                 continue
             self.routes[node] = following
-            x,y = self.point(node)
-            z = self.height(node)
+            point = self.point(node)
+            surface = self.height(node)
             for dx,dy in self.STEPS:
                 other = node[0]+dx,node[1]+dy
                 if (not 0<=other[0]<self.cells or not 0<=other[1]<self.cells
                         or other in self.routes):
                     continue
-                px,py = self.point(other)
-                end = self.height(other)
-                distance = math.hypot(x-px,y-py)
-                if end is None or not math.isfinite(end) or end<6500 or abs(end-z)>.55*distance:
-                    continue
-                middle = self.terrain.height_at((x+px)/2,(y+py)/2)
-                if (middle is None or not math.isfinite(middle) or middle<6500
-                        or max(abs(middle-z),abs(middle-end))>.32*distance):
-                    continue
-                length = cost+distance+2*(abs(middle-z)+abs(middle-end))
+                length = cost+self.edge_cost(point,self.point(other),surface,self.height(other))
                 if length < self.costs.get(other,math.inf):
                     self.costs[other] = length
                     heapq.heappush(self.frontier,(length,other,node))
@@ -86,17 +110,14 @@ class ZoneNavigation:
             # bot stands on dry ground near the edge of the same cell.
             adjacent = [(node[0]+dx,node[1]+dy) for dx,dy in self.STEPS]
             reachable = [other for other in adjacent if other in self.routes and (node,other) not in blocked]
-            for other in sorted(reachable,key=lambda other:self.costs[other]):
-                x,y = self.point(other)
-                distance = math.dist((x,y),point[:2])
-                middle = self.terrain.height_at((x+point[0])/2,(y+point[1])/2)
-                if (middle is not None and math.isfinite(middle) and middle>=6500
-                        and max(abs(middle-point[2]),abs(middle-self.height(other)))<=.32*distance):
-                    next_node = other
-                    break
+            start=(point[2],is_swimming(self.terrain,point))
+            options=[(self.costs[other]+self.edge_cost(point[:2],self.point(other),start,self.height(other)),other)
+                     for other in reachable]
+            cost, candidate=min(options,default=(math.inf,None))
+            if math.isfinite(cost):next_node=candidate
         if next_node is None or math.dist(point[:2],destination[:2]) < self.CELL:
             return destination
-        return (*self.point(next_node),point[2])
+        return (*self.point(next_node),round(self.height(next_node)[0]))
 
 
 class ZoneDetour:
@@ -144,9 +165,10 @@ class ZoneDetour:
                 point=self.positions[cell]
                 target=(self.start[0]+following[0]*self.STEP,
                         self.start[1]+following[1]*self.STEP,point[2])
-                accepted=visibility.walk(point,target)
+                accepted=getattr(visibility,'travel',visibility.walk)(point,target)
                 if accepted is not None:
-                    cost=self.costs[cell]+math.dist(point,accepted)
+                    water=is_swimming(visibility.terrain,accepted) if hasattr(visibility,'terrain') else False
+                    cost=self.costs[cell]+math.dist(point,accepted)*(SWIM_COST if water else 1)
                     if cost<self.costs.get(following,math.inf):
                         self.costs[following]=cost
                         self.positions[following]=accepted
@@ -198,10 +220,11 @@ def local_route(visibility, start, destination):
             if max(map(abs, following)) > extent or following in visited:
                 continue
             target = (start[0] + following[0] * step, start[1] + following[1] * step, point[2])
-            accepted = visibility.walk(point, target)
+            accepted = getattr(visibility,'travel',visibility.walk)(point, target)
             if accepted is None:
                 continue
-            cost = costs[cell] + math.dist(point, accepted)
+            water=is_swimming(visibility.terrain,accepted) if hasattr(visibility,'terrain') else False
+            cost = costs[cell] + math.dist(point, accepted)*(SWIM_COST if water else 1)
             if cost >= costs.get(following, math.inf):
                 continue
             positions[following] = accepted

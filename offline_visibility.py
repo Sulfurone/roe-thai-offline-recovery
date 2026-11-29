@@ -1,6 +1,7 @@
 """Thai static source primitives where matched, bounds fallback elsewhere."""
 import math
 from pathlib import Path
+from offline_bot_navigation import foot_surface
 
 
 class StaticVisibility:
@@ -147,7 +148,12 @@ class StaticVisibility:
                             support=hit[1]
         return support
 
-    def walk(self,start,end):
+    def travel(self,start,end):
+        if getattr(self.terrain,'bot_water_height',None) is None:
+            return self.walk(start,end)
+        return self.walk(start,end,water=True)
+
+    def walk(self,start,end,*,water=False):
         if (len(start)!=3 or len(end)!=3 or any(not math.isfinite(v) or abs(v)>=2000000 for v in (*start,*end))
                 or math.dist(start,end)>2500):return None
         distance=math.dist(start[:2],end[:2])
@@ -161,9 +167,16 @@ class StaticVisibility:
         previous=start[2]
         for i in range(steps+1):
             x,y=(a+(b-a)*i/steps for a,b in zip(start[:2],end[:2]))
-            height=self.terrain.height_at(x,y)
-            if height is None or not math.isfinite(height) or height<6500 or abs(height+5-previous)>50:return None
-            a,b=(x,y,height+40),(x,y,height+140)
+            floor=self.terrain.height_at(x,y)
+            if water:
+                surface=foot_surface(self.terrain,floor)
+                if surface is None:return None
+                height,swimming=surface
+            else:
+                if floor is None or not math.isfinite(floor) or floor<6500:return None
+                height,swimming=floor+5,False
+            if abs(height-previous)>50:return None
+            a,b=(x,y,height+35),(x,y,height+(100 if swimming else 135))
             if abs(b[2])>=2000000 or not self.geometry_clear(a,b,padding,'solid',bounds):return None
-            previous=height+5
+            previous=height
         return round(end[0]),round(end[1]),round(previous)

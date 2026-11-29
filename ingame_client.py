@@ -120,6 +120,10 @@ class MailboxClient:
             values=command['template'],0,command['distance'],command['count']
         elif action=='bots':
             values=command['mode'],0,0,0
+        elif action=='bot_settings':
+            values=command['damage'],command['accuracy'],0,0
+        elif action=='time':
+            values=command['hour'],0,0,0
         else:
             values = command['config'], 0, command['distance'], 0
         line = '\t'.join(map(str, (self.token, sequence, action, *values))) + '\n'

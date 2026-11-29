@@ -11,13 +11,13 @@ import random
 import struct
 import time
 
-from offline_bots import PEER_TICK_MS,peer_clock,peer_locomotion
+from offline_bots import MOTION_FLOAT, MOTION_STAND, MOTION_SWIM, PEER_TICK_MS, peer_clock, peer_locomotion
 from offline_combat import death_packet,hit_feedback
 from offline_peer_messages import ACTOR_DOWNED, ACTOR_RESCUE, actor_status, peer_equipment, peer_facing, peer_fire
 from offline_armour import absorb_bullet,local_region
 from offline_bot_driving import BotDriving, DRIVE_MIN_DISTANCE
 from offline_bot_inventory import BotInventory
-from offline_bot_navigation import ZoneDetour, ZoneNavigation, local_route
+from offline_bot_navigation import ZoneDetour, ZoneNavigation, foot_surface, is_swimming, local_route
 from offline_inventory import WEAPON_TEMPLATE
 from offline_items import SPAWNABLE_EXTRA_ITEMS
 from offline_medicine import MEDICINES
@@ -148,11 +148,13 @@ class BotAI:
     FIRE_DISTANCE=11000
     WALK_SPEED=220
     RUN_SPEED=720  # Original standing sprint speed from the client's movement reports.
+    SWIM_SPEED=260
     RUN_DISTANCE=600
     ARRIVAL_DISTANCE=100
     PATROL_RADIUS=1200
     PATROL_WAYPOINTS=8
     DAMAGE=55
+    ACCURACY=50
     RIVAL_DAMAGE = 45
     RIVAL_GRACE = 20.
     RIVAL_DISTANCE = 8000
@@ -174,6 +176,8 @@ class BotAI:
         self.squad_move_at=0.
         self.squad_move_cursor=0
         self.mode=mode
+        self.bullet_damage=self.DAMAGE
+        self.accuracy=self.ACCURACY
         seed=getattr(population,'seed',1)
         self.rng=random.Random(seed)
         self.loadouts=bot_loadouts(bots,seed)
@@ -211,18 +215,25 @@ class BotAI:
         self.next_clock=now+5
         return peer_clock(self.motion_tick(now))
 
+    def in_water(self,point):
+        return is_swimming(getattr(self.visibility,'terrain',None),point)
+
     def stop_walking(self,uid,*,crouch=False,publish=False):
         actor=self.bots.actors.get(uid)
         if actor is None or not publish and self.detailed is not None and uid not in self.detailed:return []
         walking=actor.pop('walking',False)
-        if walking or actor.get('crouched',False)!=crouch:
+        afloat=self.bots.vitals[uid].current and self.in_water(actor['position'])
+        if afloat:crouch=False
+        float_transition=afloat and actor.get('swim_motion_action')!=MOTION_FLOAT
+        if walking or actor.get('crouched',False)!=crouch or float_transition:
             actor['crouched']=crouch
             actor['sequence']=(actor['sequence']+1)&0xffffffff
             point=actor['position']
             tick=self.motion_tick(self.previous_tick)
             if self.bots.keep_loaded:
                 tick=max(tick+1,actor.get('motion_end',tick))
-            action=0 if self.bots.vitals[uid].downed else 2 if crouch else 1
+            action=0 if self.bots.vitals[uid].downed else MOTION_FLOAT if afloat else 2 if crouch else MOTION_STAND
+            if afloat:actor['swim_motion_action']=MOTION_FLOAT
             return [peer_locomotion(uid,point,point,actor['sequence'],0,actor.get('heading',0),
                                     tick,tick+1,action=action)]
         return []
@@ -280,7 +291,8 @@ class BotAI:
     def aim_at(self,origin,target):
         # Sample once per reaction interval, never follow an unseen live target.
         dx,dy=target[0]-origin[0],target[1]-origin[1]
-        yaw=math.radians(self.rng.uniform(-self.AIM_ERROR_DEGREES,self.AIM_ERROR_DEGREES))
+        error=self.AIM_ERROR_DEGREES*2**((self.ACCURACY-self.accuracy)/25)
+        yaw=math.radians(self.rng.uniform(-error,error))
         return (origin[0]+dx*math.cos(yaw)-dy*math.sin(yaw),
                 origin[1]+dx*math.sin(yaw)+dy*math.cos(yaw),target[2])
 
@@ -351,14 +363,25 @@ class BotAI:
             return self.stop_walking(uid)
         angle=math.atan2(dy,dx)
         speed=self.WALK_SPEED if speed is None else speed
+        swimming=self.in_water(point)
+        if swimming:speed=self.SWIM_SPEED
         step=min(distance,speed*seconds)
         if step<.1:return []
-        door_replies=self.open_door(uid,destination)
+        door_replies=[] if swimming else self.open_door(uid,destination)
+        travel=getattr(self.visibility,'travel',self.visibility.walk)
         side=actor.get('detour',1 if not self.bots.streamed or uid%2 else -1)
         for adjustment in (0,side*math.pi/4,-side*math.pi/4,side*math.pi/2,-side*math.pi/2):
             end=(point[0]+step*math.cos(angle+adjustment),point[1]+step*math.sin(angle+adjustment),point[2])
-            accepted=self.visibility.walk(point,end)
+            accepted=travel(point,end)
             if accepted is None or accepted==point:continue
+            move_speed=speed
+            if not swimming and speed>self.SWIM_SPEED and self.in_water(accepted):
+                move_speed=self.SWIM_SPEED
+                short_step=min(distance,move_speed*seconds)
+                end=(point[0]+short_step*math.cos(angle+adjustment),
+                     point[1]+short_step*math.sin(angle+adjustment),point[2])
+                accepted=travel(point,end)
+                if accepted is None or accepted==point:continue
             replies=self.stop_firing(brain)+door_replies+(self.stop_walking(uid) if actor.get('crouched') else [])
             actor['position']=accepted
             if adjustment:actor['detour']=1 if adjustment>0 else -1
@@ -369,7 +392,7 @@ class BotAI:
             self.plan_route(brain,point,destination)
             if self.detailed is not None and uid not in self.detailed:
                 return replies
-            return replies+[self.ground_motion(uid,actor,point,accepted,speed)]
+            return replies+[self.ground_motion(uid,actor,point,accepted,move_speed)]
         if brain.blocked_since is None:brain.blocked_since=self.previous_tick
         brain.route.clear()
         self.plan_route(brain,point,destination)
@@ -391,7 +414,11 @@ class BotAI:
         heading=math.atan2(end[1]-start[1],end[0]-start[0])
         actor['sequence']=(actor['sequence']+1)&0xffffffff
         actor.update(walking=True,motion_end=last,heading=heading,ground_wire_position=end)
-        return peer_locomotion(uid,start,end,actor['sequence'],speed,heading,first,last,running=speed==self.RUN_SPEED)
+        pose=MOTION_SWIM if self.in_water(end) else MOTION_STAND
+        transition=pose if pose!=actor.get('swim_motion_action',MOTION_STAND) else 0
+        if transition:actor['swim_motion_action']=pose
+        return peer_locomotion(uid,start,end,actor['sequence'],speed,heading,first,last,
+                               running=speed==self.RUN_SPEED and pose==MOTION_STAND,end_action=transition)
 
     def is_detailed(self,uid):
         return self.bots.visible(uid) and (self.detailed is None or uid in self.detailed)
@@ -534,7 +561,7 @@ class BotAI:
         if not g.vitals.alive:return []
         region=local_region(impact,g.player_position)
         previous=dict(g.inventory.items) if g.inventory is not None else None
-        armour=absorb_bullet(g.inventory,self.DAMAGE,region)
+        armour=absorb_bullet(g.inventory,self.bullet_damage,region)
         if armour.absorbed:
             try:g.save_state()
             except (OSError,ValueError):
@@ -777,7 +804,8 @@ class BotAI:
             brain.offscreen_update=now
             point=actor['position']
             origin=(*point[:2],point[2]+150)
-            victim=self.find_rival(uid,point,origin,now) if self.rival_ready(uid,now) else None
+            victim=(self.find_rival(uid,point,origin,now) if self.rival_ready(uid,now)
+                    and not self.in_water(point) else None)
             brain.opponent=victim
             brain.visible=victim is not None
             brain.sense_at=0  # Recheck immediately when entering local detail.
@@ -842,6 +870,7 @@ class BotAI:
         if self.driving is None or self.mode != 'combat':
             return None
         uid = brain.uid
+        if self.in_water(self.bots.actors[uid]['position']):return None
         reach=self.population.REMOTE_CAR_REACH if remote else 2400
         car = self.driving.approach(uid,destination,now,reach=reach)
         if car is None:
@@ -1043,11 +1072,15 @@ class BotAI:
                 if actor.pop('zone_running',False):actor['origin']=actor['position']
                 continue
             remote.append((uid,actor,target))
-        start=self.zone_driver_cursor%max(1,len(remote))
+        if not remote:return replies
+        start=self.zone_driver_cursor%len(remote)
         self.zone_driver_cursor+=3
+        terrain=self.population.terrain
+        travel=getattr(self.visibility,'travel',self.visibility.walk)
         for index,(uid,actor,target) in enumerate(remote[start:]+remote[:start]):
             brain=self.brains.get(uid)
-            if (self.mode=='combat' and self.bots.keep_loaded and self.driving is not None
+            swimming=is_swimming(terrain,actor['position'])
+            if (not swimming and self.mode=='combat' and self.bots.keep_loaded and self.driving is not None
                     and self.bots.visible(uid) and math.dist(actor['position'][:2],target[:2])>=DRIVE_MIN_DISTANCE
                     and (index<3 or brain is not None and brain.phase=='approach_vehicle')):
                 brain=self.brain_for(uid,now)
@@ -1064,16 +1097,19 @@ class BotAI:
             actor['zone_running']=True
             actor.setdefault('ground_wire_position',actor['position'])
             angle=math.atan2(target[1]-y,target[0]-x)
-            step=min(self.RUN_SPEED*interval,math.dist((x,y),target[:2]))
+            step=min((self.SWIM_SPEED if swimming else self.RUN_SPEED)*interval,math.dist((x,y),target[:2]))
             for turn in (0,math.pi/4,-math.pi/4,math.pi/2,-math.pi/2):
                 dx=step*math.cos(angle+turn);dy=step*math.sin(angle+turn)
-                height=self.population.terrain.height_at(x+dx/2,y+dy/2)
-                end=self.population.terrain.height_at(x+dx,y+dy)
-                if (height is None or end is None or not (math.isfinite(height) and math.isfinite(end))
-                        or min(height,end)<6500
-                        or max(abs(height-z),abs(end-height))>step*.7+15):
+                middle=foot_surface(terrain,terrain.height_at(x+dx/2,y+dy/2))
+                end=foot_surface(terrain,terrain.height_at(x+dx,y+dy))
+                if (middle is None or end is None
+                        or max(abs(middle[0]-z),abs(end[0]-middle[0]))>step*.7+15):
                     continue
-                actor['position']=(round(x+dx),round(y+dy),round(end)+5)
+                destination=(round(x+dx),round(y+dy),round(end[0]))
+                if swimming or middle[1] or end[1]:
+                    destination=travel(actor['position'],destination)
+                    if destination is None:continue
+                actor['position']=destination
                 break
         return replies
 
@@ -1094,7 +1130,8 @@ class BotAI:
             close=math.dist(point[:2],self.game.player_position[:2])<=self.DETAIL_RANGE
             actor['distant_motion_at']=now+(.25 if close else .8)
             lead=10 if close else 17
-            replies.append(self.ground_motion(uid,actor,start,point,self.RUN_SPEED,lead=lead))
+            speed=self.SWIM_SPEED if self.in_water(point) else self.RUN_SPEED
+            replies.append(self.ground_motion(uid,actor,start,point,speed,lead=lead))
         return replies
 
     def tick(self,now=None,*,quiet=False,settling=False):
@@ -1202,7 +1239,8 @@ class BotAI:
                 continue
             zone_destination=self.zone_destination(actor,now) if self.mode!='target' else None
             point=actor['position']
-            ready=self.mode=='combat' and now-brain.created>=self.WARMUP
+            ready=(self.mode=='combat' and now-brain.created>=self.WARMUP
+                   and not self.in_water(point))
             feet,distance,visible=(self.observe(brain,point,now,active,can_fight_rivals)
                                    if ready and (active or can_fight_rivals) else (None,math.inf,False))
             if ready and not visible:
