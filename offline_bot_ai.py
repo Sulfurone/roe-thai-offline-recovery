@@ -15,7 +15,7 @@ from offline_bots import PEER_TICK_MS,peer_clock,peer_locomotion
 from offline_combat import death_packet,hit_feedback
 from offline_peer_messages import ACTOR_DOWNED, ACTOR_RESCUE, actor_status, peer_equipment, peer_facing, peer_fire
 from offline_armour import absorb_bullet,local_region
-from offline_bot_driving import BotDriving
+from offline_bot_driving import BotDriving, DRIVE_MIN_DISTANCE
 from offline_bot_inventory import BotInventory
 from offline_bot_navigation import ZoneDetour, ZoneNavigation, local_route
 from offline_inventory import WEAPON_TEMPLATE
@@ -135,25 +135,25 @@ class BotAI:
     DETAIL_RANGE=17000
     DETAIL_LIMIT=8
     MOTION_LEAD_TICKS=6
-    WARMUP=8.
+    WARMUP=5.
     EQUIP_DELAY=1.
-    AIM_SECONDS=.8
-    FIRE_INTERVAL=.9
+    AIM_SECONDS=.55
+    FIRE_INTERVAL=.65
     MAX_SIMULTANEOUS_SHOOTERS=2
     RELOAD_SECONDS=3.
-    DETECT_DISTANCE=9000
-    FIRE_DISTANCE=8000
+    DETECT_DISTANCE=14000
+    FIRE_DISTANCE=11000
     WALK_SPEED=220
     RUN_SPEED=720  # Original standing sprint speed from the client's movement reports.
     RUN_DISTANCE=600
     ARRIVAL_DISTANCE=100
     PATROL_RADIUS=1200
     PATROL_WAYPOINTS=8
-    DAMAGE=40
-    RIVAL_DAMAGE = 25
-    RIVAL_GRACE = 75.
-    RIVAL_DISTANCE = 4500
-    RIVAL_INTERVAL = 8.
+    DAMAGE=55
+    RIVAL_DAMAGE = 45
+    RIVAL_GRACE = 20.
+    RIVAL_DISTANCE = 8000
+    RIVAL_INTERVAL = 3.
     SHOT_SECONDS=.12
     MEMORY_SECONDS=12.
     SEARCH_RADIUS=425
@@ -186,6 +186,7 @@ class BotAI:
         self.active_cursor = 0
         self.actor_updates = {}
         self.zone_update_at = 0.
+        self.zone_driver_cursor = 0
         self.zone_navigation = (ZoneNavigation(population.terrain) if bots.keep_loaded
                                 and getattr(population.terrain,'width',0) else None)
         self.detailed = None
@@ -806,11 +807,12 @@ class BotAI:
                 return driving
         return self.walk_towards(brain.uid,destination,dt,speed=self.RUN_SPEED)
 
-    def drive_towards(self, brain, destination, now, dt):
+    def drive_towards(self, brain, destination, now, dt, *, remote=False):
         if self.driving is None or self.mode != 'combat':
             return None
         uid = brain.uid
-        car = self.driving.approach(uid, destination, now)
+        reach=self.population.REMOTE_CAR_REACH if remote else 2400
+        car = self.driving.approach(uid,destination,now,reach=reach)
         if car is None:
             return None
         if math.dist(self.bots.actors[uid]['position'], car.vehicle_position) > 430:
@@ -992,9 +994,11 @@ class BotAI:
                                       or brain.contact_phase=='investigate' and brain.last_known is not None)
 
     def offscreen_zone(self, now):
-        if self.bots.zones is None or not self.bots.streamed or now<self.zone_update_at:return
+        if self.bots.zones is None or not self.bots.streamed or now<self.zone_update_at:return []
         interval=.25 if self.bots.keep_loaded else .5
         self.zone_update_at=now+interval
+        replies=[]
+        remote=[]
         for uid,actor in self.bots.actors.items():
             if (self.is_detailed(uid) or actor.get('airborne') or actor.get('vehicle_config')
                     or not self.bots.vitals[uid].current or self.offscreen_engaged(uid)):
@@ -1003,11 +1007,28 @@ class BotAI:
             if (self.mode=='combat' and self.squads and brain is not None
                     and brain.phase in ('rescue_squad','reviving') and self.squads.rescue_target(uid) is not None):
                 continue
-            x,y,z=actor['position']
             target=self.zone_destination(actor,now)
             if target is None:
                 if actor.pop('zone_running',False):actor['origin']=actor['position']
                 continue
+            remote.append((uid,actor,target))
+        start=self.zone_driver_cursor%max(1,len(remote))
+        self.zone_driver_cursor+=3
+        for index,(uid,actor,target) in enumerate(remote[start:]+remote[:start]):
+            brain=self.brains.get(uid)
+            if (self.mode=='combat' and self.bots.keep_loaded and self.driving is not None
+                    and self.bots.visible(uid) and math.dist(actor['position'][:2],target[:2])>=DRIVE_MIN_DISTANCE
+                    and (index<3 or brain is not None and brain.phase=='approach_vehicle')):
+                brain=self.brain_for(uid,now)
+                packets=self.drive_towards(brain,target,now,interval,remote=True)
+                if packets is not None:
+                    replies.extend(packets)
+                    continue
+                if brain.phase=='approach_vehicle':
+                    brain.phase='zone_run'
+                if now>=self.driving.retry_at.get(uid,0):
+                    replies.extend(self.population.try_remote_vehicle(actor['position'],target,now))
+            x,y,z=actor['position']
             target=self.zone_waypoint(actor['position'],target)
             actor['zone_running']=True
             actor.setdefault('ground_wire_position',actor['position'])
@@ -1023,6 +1044,7 @@ class BotAI:
                     continue
                 actor['position']=(round(x+dx),round(y+dy),round(end)+5)
                 break
+        return replies
 
     def sync_distant_motion(self, actors, now):
         replies=[]
@@ -1104,7 +1126,7 @@ class BotAI:
         if self.mode=='combat':
             replies.extend(self.offscreen_fights(now))
             replies.extend(self.offscreen_squads(now))
-        if self.mode!='target':self.offscreen_zone(now)
+        if self.mode!='target':replies.extend(self.offscreen_zone(now))
         if self.detailed is not None:
             replies.extend(self.sync_distant_motion(actors,now))
             actors=tuple((uid,actor) for uid,actor in actors if uid in self.detailed)

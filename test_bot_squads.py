@@ -38,6 +38,31 @@ def setup(count=7):
 
 
 class SquadTests(unittest.TestCase):
+    def test_remote_enemy_squad_can_find_and_drive_a_roadside_vehicle(self):
+        game,bots,squads,ai,population=setup()
+        bots.keep_loaded=True
+        enemy=bots.FIRST_UID+3
+        car_position=(184900,181400,6600)
+        population.terrain.roadside=lambda _: [car_position]
+        population.control.vehicle_template=jeep_template()
+        for uid in squads.members(enemy):
+            position=(185000,180000+(uid-enemy)*420,6505)
+            bots.actors[uid].update(position=position,origin=position)
+        bots.zones=SimpleNamespace(migration_target=lambda _:SimpleNamespace(x=201000,y=180000,radius=600))
+        driven=False
+        for step in range(40):
+            packets=ai.tick(100+step*.25)
+            population.unload_far(game.player_position)
+            if any(message==0x6575 for message,_ in packets):
+                driven=True
+                break
+        self.assertTrue(driven)
+        car_uid,=population.remote_vehicle_ids
+        driver=population.control.bot_drivers[car_uid]
+        self.assertTrue(squads.same_team(driver,enemy))
+        self.assertNotIn(driver,ai.detailed)
+        self.assertNotEqual(population.control.vehicles[car_uid].vehicle_position,car_position)
+
     def test_rescue_interrupts_circle_run_and_resumes_it_after_revive(self):
         for detailed in (True,False):
             with self.subTest(detailed=detailed):

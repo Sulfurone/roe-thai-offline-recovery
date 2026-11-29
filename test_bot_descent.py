@@ -128,11 +128,11 @@ class BotDescentTests(unittest.TestCase):
         shooter,victim=bots.FIRST_UID,bots.FIRST_UID+1
         for uid in (shooter,victim):
             bots.actors[uid]=dict(position=(120000,120000,6505),landed_at=100)
-        self.assertFalse(ai.rival_ready(victim,174.9))
-        self.assertTrue(ai.rival_ready(victim,175))
+        self.assertFalse(ai.rival_ready(victim,100+ai.RIVAL_GRACE-.1))
+        self.assertTrue(ai.rival_ready(victim,100+ai.RIVAL_GRACE))
         for _ in range(12):
             ai.damage_rival(shooter,victim,10201)
-        self.assertEqual(bots.vitals[victim].current,700)
+        self.assertEqual(bots.vitals[victim].current,1000-12*ai.RIVAL_DAMAGE)
         self.assertEqual(game.vitals.current,1000)
 
     def test_full_roster_leaves_the_plane_and_lands_without_player_ground_spawn(self):
@@ -214,17 +214,19 @@ class BotDescentTests(unittest.TestCase):
             bots.actors[uid] = dict(position=point, origin=point, sequence=1, created=100, landed_at=100)
         hp = bots.vitals[victim]
         health = hp.current
-        ai.tick(174.5)
+        ready_at=100+ai.RIVAL_GRACE
+        ai.tick(ready_at-.5)
         self.assertEqual(hp.current, health)
-        ai.tick(175)
+        ai.tick(ready_at)
         self.assertEqual(hp.current, health - ai.RIVAL_DAMAGE)
         bots.active.update((shooter, victim))
         with patch.object(ai, 'walk_towards', return_value=[]):
-            for i in range(1, 80):
-                ai.tick(175 + i / 10)
+            next_shot=int(ai.RIVAL_INTERVAL*10)
+            for i in range(1,next_shot):
+                ai.tick(ready_at+i/10)
             self.assertEqual(hp.current, health - ai.RIVAL_DAMAGE)
-            for i in range(80, 86):
-                ai.tick(175 + i / 10)
+            for i in range(next_shot,next_shot+6):
+                ai.tick(ready_at+i/10)
                 if hp.current < health - ai.RIVAL_DAMAGE:
                     break
             self.assertEqual(hp.current, health - 2 * ai.RIVAL_DAMAGE)

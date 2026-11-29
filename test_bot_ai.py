@@ -154,7 +154,7 @@ class BotAITests(unittest.TestCase):
             packets=ai.tick(100.8)
             self.assertEqual(packets[1][0],0x11d4)
             self.assertEqual(packets[1][1][-1],0)
-            self.assertEqual(game.vitals.current,1000 if lateral else 960)
+            self.assertEqual(game.vitals.current,1000 if lateral else 1000-ai.DAMAGE)
 
     def test_rooftop_target_is_not_immune_because_terrain_is_below_the_floor(self):
         game,bots,ai,uid=setup()
@@ -164,7 +164,7 @@ class BotAITests(unittest.TestCase):
         game.accept_self_position(point,100.8)
         packets=ai.tick(100.8)
         self.assertEqual([m for m,b in packets],[0x30,0x11d4,0x1069,0x11eb])
-        self.assertEqual(game.vitals.current,960)
+        self.assertEqual(game.vitals.current,1000-ai.DAMAGE)
 
     def test_stale_distant_air_seated_dead_targets_and_obstruction_prevent_attacks(self):
         for reason in ('stale','air','seated','dead','wall'):
@@ -198,14 +198,15 @@ class BotAITests(unittest.TestCase):
 
     def test_chase_steps_are_bounded_and_static_blockers_stop_walks(self):
         game,bots,ai,uid=setup()
-        bots.actors[uid]['position']=(334300,271700,6505)
+        start=(game.player_position[0]+ai.FIRE_DISTANCE+500,271700,6505)
+        bots.actors[uid]['position']=start
         ai.tick(100)
         game.accept_self_position(game.player_position,100.5)
         packets=ai.tick(100.5)
         self.assertEqual([m for m,b in packets],[0x25])
         self.assertEqual(packets[0][1][41],0x21)  # Forward with native running mode.
         self.assertEqual(struct.unpack_from('>H',packets[0][1],8)[0],ai.RUN_SPEED)
-        self.assertLessEqual(math.dist(bots.actors[uid]['position'],(334300,271700,6505)),ai.RUN_SPEED*.5+1)
+        self.assertLessEqual(math.dist(bots.actors[uid]['position'],start),ai.RUN_SPEED*.5+1)
         before=bots.actors[uid]['position']
         ai.visibility=StaticVisibility(Flat(),[(*before[:2],before[2]+100,1000)])
         game.accept_self_position(game.player_position,100.9)

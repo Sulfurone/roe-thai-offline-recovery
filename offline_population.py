@@ -35,6 +35,8 @@ class WorldPopulation:
     LANDMARK_FLOOR_REACH=7500
     ROAD_CAR_LIMIT=4
     ROAD_CAR_SPACING=15000
+    REMOTE_CAR_LIMIT=6
+    REMOTE_CAR_REACH=6500
 
     def __init__(self, control, terrain, seed=1, loot=True, vehicles=True, bots=None, clusters=16,
                  vehicle_clusters=3,extra_items=False,bot_start_delay=0):
@@ -50,6 +52,9 @@ class WorldPopulation:
         self.auto_vehicles = 0
         self.auto_item_ids=set()
         self.auto_vehicle_ids=set()
+        self.remote_vehicle_ids=set()
+        self.remote_vehicle_retry={}
+        self.remote_vehicle_at=0.
         self.vehicle_cells={}
         self.vehicle_retry=None
         self.landmark_cells={}
@@ -454,3 +459,39 @@ class WorldPopulation:
                       <=self.UNLOAD_DISTANCE+2*self.CELL}
         self.vehicle_cells={cell:count for cell,count in self.vehicle_cells.items() if cell in self.visited}
         return replies
+
+    def try_remote_vehicle(self,position,destination,now):
+        roadside=getattr(self.terrain,'roadside',None)
+        if (not self.vehicles or not roadside or self.control.vehicle_template is None
+                or now<self.remote_vehicle_at or len(self.control.vehicles)>=14):
+            return []
+        game=self.control.gameplay
+        if math.dist(position[:2],game.player_position[:2])<=self.UNLOAD_DISTANCE:
+            return []
+        self.remote_vehicle_ids.intersection_update(self.control.vehicles)
+        if len(self.remote_vehicle_ids)>=self.REMOTE_CAR_LIMIT:
+            return []
+        cell=tuple(value//self.CELL for value in position[:2])
+        if now<self.remote_vehicle_retry.get(cell,0):
+            return []
+        self.remote_vehicle_at=now+.65
+        self.remote_vehicle_retry[cell]=now+4
+        cars=[car.vehicle_position[:2] for car in self.control.vehicles.values()]
+        if any(math.dist(position[:2],car)<self.REMOTE_CAR_REACH for car in cars):
+            return []
+        visibility=self.peer_visibility
+        remaining=math.dist(position[:2],destination[:2])
+        candidates=sorted((spot for spot in roadside(position)
+                           if 500<=math.dist(position[:2],spot[:2])<=self.REMOTE_CAR_REACH
+                           and math.dist(spot[:2],destination[:2])<=remaining+2000),
+                          key=lambda spot:math.dist(position[:2],spot[:2]))
+        for spot in candidates[:8]:
+            if (abs(spot[2]-position[2])>900 or any(math.dist(spot[:2],car)<4500 for car in cars)
+                    or visibility is not None and not visibility.clear(
+                        (*spot[:2],spot[2]+30),(*spot[:2],spot[2]+140),padding=100)):
+                continue
+            config=random.Random(f'{self.seed}:remote-vehicle:{cell}').choice(sorted(LAND_VEHICLES))
+            replies=self.control.spawn_vehicle(spot,config)
+            self.remote_vehicle_ids.add(self.control.next_vehicle_uid-1)
+            return replies
+        return []

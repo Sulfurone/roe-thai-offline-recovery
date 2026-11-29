@@ -58,7 +58,7 @@ class BotDriving:
         self.retry_at = {}
         self.events = []
 
-    def approach(self, uid, destination, now):
+    def approach(self, uid, destination, now, *, reach=2400):
         point = self.bots.actors[uid]['position']
         distance = math.dist(point[:2], destination[:2])
         if distance < DRIVE_MIN_DISTANCE or now < self.retry_at.get(uid, 0):
@@ -66,9 +66,9 @@ class BotDriving:
         return min((car for car in self.control.vehicles.values()
                     if car.vehicle_config in LAND_VEHICLES and car.vehicle_initialized
                     and not car.seated and car.vehicle_uid not in self.control.bot_drivers
-                    and abs(point[2] - car.vehicle_position[2]) <= 220
-                    and math.dist(point[:2], car.vehicle_position[:2]) <= 2400
-                    and math.dist(car.vehicle_position[:2], destination[:2]) <= distance + 500),
+                    and abs(point[2] - car.vehicle_position[2]) <= (900 if reach>2400 else 220)
+                    and math.dist(point[:2], car.vehicle_position[:2]) <= reach
+                    and math.dist(car.vehicle_position[:2], destination[:2]) <= distance + reach/3),
                    key=lambda car: math.dist(point, car.vehicle_position), default=None)
 
     def board(self, uid, car, destination, now):

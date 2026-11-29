@@ -98,7 +98,7 @@ class BotModeTests(unittest.TestCase):
         game,bots,ai,uid=setup()
         actor=bots.actors[uid]
         x,y,z=actor['position']
-        game.accept_self_position((x,y+10000,z),100)
+        game.accept_self_position((x,y+ai.DETECT_DISTANCE+1000,z),100)
         zone=SimpleNamespace(x=x+4000,y=y,radius=4500)
         bots.zones=SimpleNamespace(migration_target=lambda *_:zone)
         ai.tick(100)
@@ -168,7 +168,7 @@ class BotModeTests(unittest.TestCase):
         bots.streamed=True
         bots.active.add(uid)
         actor=bots.actors[uid]
-        actor['position']=(334300,271700,6505)
+        actor['position']=(game.player_position[0]+ai.FIRE_DISTANCE+500,271700,6505)
         ai.tick(100)
         game.accept_self_position(game.player_position,100.1)
         packets=ai.tick(100.1)
