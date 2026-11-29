@@ -2,13 +2,12 @@
 from dataclasses import replace
 import math
 import struct
+import time
 
 from offline_ground_loot import GroundStack,PICKUP_DISTANCE
-from offline_inventory import Item
-from offline_bot_ai import BOT_COMBAT_RESERVE
+from offline_inventory import Item,item_uids
 from offline_bots import BotRoster
-from offline_items import SPAWNABLE_EXTRA_ITEMS
-from offline_weapons import AMMUNITION,WEAPONS,is_weapon
+from offline_weapons import is_weapon
 
 
 class WorldParcels:
@@ -20,8 +19,8 @@ class WorldParcels:
         self.opened = set()
         self.airdrops = {}
 
-    def add(self, position, loot, name):
-        entity=self.store(position,loot)
+    def add(self, position, loot, name, *, owned_items=None):
+        entity=self.store(position,loot,owned_items=owned_items)
         if entity is None:
             return None
         body = struct.pack('>IQI', 30201002, entity, len(name)) + name
@@ -31,7 +30,7 @@ class WorldParcels:
         body += bytes(4) + struct.pack('>IB', 0, 0)
         return entity, (0x821, body)
 
-    def store(self, position, loot):
+    def store(self, position, loot, *, owned_items=None):
         world = self.game.ground_loot
         if world is None or world.next_entity >= 2**32:
             return None
@@ -39,6 +38,11 @@ class WorldParcels:
         world.next_entity += 1
         items = {}
         inventory = self.game.inventory
+        if owned_items is not None:
+            for item,magazine in owned_items:
+                inventory.next_uid=max(inventory.next_uid,*(uid+1 for uid in item_uids(item)))
+                slot=len(items)+1
+                items[slot]=GroundStack(entity,position,item,magazine)
         for template, kind, count, magazine in loot:
             item = Item(kind, template, inventory.next_uid, count)
             inventory.next_uid += 1
@@ -135,16 +139,9 @@ class BotParcels(WorldParcels):
     def drop(self, uid):
         if uid in self.owners or uid not in self.bots.actors or len(self.owners)>=BotRoster.MAX_COUNT:
             return []
-        loadout = self.ai.loadouts[uid]
-        brain = self.ai.brains.get(uid)
-        primary,secondary = WEAPONS[loadout.primary],WEAPONS[loadout.secondary]
-        supplies = dict(loadout.supplies)
-        supplies[primary.ammunition] += brain.reserve if brain is not None else BOT_COMBAT_RESERVE
-        loot = [(loadout.primary, primary.kind, 1, brain.magazine if brain is not None else primary.capacity),
-                (loadout.secondary, secondary.kind, 1, secondary.capacity)]
-        loot.extend((template,3 if template in AMMUNITION else SPAWNABLE_EXTRA_ITEMS[template].kind,count,0)
-                    for template,count in supplies.items())
-        result = self.add(self.bots.actors[uid]['position'],loot,b'OfflineBotLoot\0')
+        brain=self.ai.brain_for(uid,time.monotonic())
+        owned=brain.kit.drop_items(brain,self.game.inventory.next_uid)
+        result=self.add(self.bots.actors[uid]['position'],(),b'OfflineBotLoot\0',owned_items=owned)
         if result is None:
             return []
         self.owners.add(uid)

@@ -1,7 +1,8 @@
 """Thai remote actor weapon and firing messages, original-codec checked."""
 import math
 import struct
-from offline_weapons import WEAPONS
+from offline_weapons import WEAPONS,magazine_capacity
+from offline_inventory import Item,supported
 from offline_lobby import CLOTHES
 
 
@@ -9,16 +10,19 @@ def uid(value):
     if type(value) is not int or not 0<value<2**64:raise ValueError('Invalid peer/item UID')
 
 
-def peer_equipment(actor,weapon,template=10201,slot=1,magazine=30,*,clothing=()):
+def peer_equipment(actor,weapon,template=10201,slot=1,magazine=30,*,clothing=(),parts=()):
     uid(actor);uid(weapon)
     spec=WEAPONS.get(template)
+    item=Item(spec.kind,template,weapon,1,parts) if spec else None
     if (spec is None or slot not in spec.slots or type(magazine) is not int
-            or not 0<=magazine<=spec.capacity):raise ValueError('Invalid remote loadout')
+            or not supported(item) or not 0<=magazine<=magazine_capacity(item)):
+        raise ValueError('Invalid remote loadout')
     # 547 is a compact remote-equipment record, not the own 5FB inventory.
     # Its order is template, item UID, slot, flag, bounded attachment rows,
     # seven attribute DWORDs and two opaque DWORDs. Row 7 carries loaded ammo.
-    attributes=(30000 if 10401<=template<=10403 else 100000,0,0,0,20,spec.capacity,0)
-    row=struct.pack('>IQIBI',template,weapon,slot,0,1)
+    attributes=(30000 if 10401<=template<=10403 else 100000,0,0,0,20,magazine_capacity(item),0)
+    row=struct.pack('>IQIBI',template,weapon,slot,0,1+len(parts))
+    row+=b''.join(struct.pack('>III',index,part.template,0) for index,part in sorted(parts))
     row+=struct.pack('>III',7,spec.ammunition,magazine)
     row+=struct.pack('>9I',*attributes,0,0)
     slots=set()

@@ -4,18 +4,22 @@ Visibility uses conservative static spheres and terrain, not full original
 physics/navigation. Aim/cadence/damage are local prototype rules, not recovered
 original server AI. This is separate from the passive rendering probe.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 import math
 import random
+import struct
 import time
 
 from offline_bots import PEER_TICK_MS,peer_clock,peer_locomotion
 from offline_combat import death_packet,hit_feedback
 from offline_peer_messages import peer_equipment,peer_facing,peer_fire
 from offline_armour import absorb_bullet,local_region
+from offline_bot_inventory import BotInventory
+from offline_bot_navigation import local_route
 from offline_inventory import WEAPON_TEMPLATE
 from offline_items import SPAWNABLE_EXTRA_ITEMS
-from offline_weapons import WEAPONS
+from offline_medicine import MEDICINES
+from offline_weapons import WEAPONS, magazine_capacity
 
 BOT_COMBAT_RESERVE=120
 
@@ -84,6 +88,21 @@ class Brain:
     peer_retry:int=0
     facing_at:float=0
     weapon:int=WEAPON_TEMPLATE
+    kit:BotInventory|None=None
+    observed_hp:int=1000
+    hurt_at:float=-math.inf
+    heal_at:float=0
+    medicine:int=0
+    cover:tuple|None=None
+    cover_at:float=0
+    loot_entity:int|None=None
+    loot_at:float=0
+    loot_until:float=0
+    loot_avoid:dict=field(default_factory=dict)
+    route:list=field(default_factory=list)
+    route_goal:tuple|None=None
+    route_at:float=0
+    blocked_since:float|None=None
 
 
 class BotAI:
@@ -135,6 +154,7 @@ class BotAI:
         self.active_cursor = 0
         self.actor_updates = {}
         self.zone_update_at = 0.
+        self.navigation_available = True
         bots.external_motion=True
         bots.motion_tick=self.motion_tick
         population.peer_visibility=visibility
@@ -180,6 +200,10 @@ class BotAI:
             brain.search_step=-1
             brain.visible=False;brain.sense_at=0
             brain.opponent=None
+            brain.heal_at=0
+            brain.cover=None
+            brain.loot_entity=None
+            brain.route.clear()
         return replies
 
     def patrol(self,uid,dt):
@@ -214,8 +238,9 @@ class BotAI:
 
     def equipment(self,uid):
         brain=self.brains.get(uid)
+        weapon=brain.kit.weapon(brain) if brain and brain.kit else None
         return (peer_equipment(uid,brain.weapon_uid,template=brain.weapon,magazine=brain.magazine,
-                               clothing=self.bots.outfits.get(uid,()))
+                               clothing=self.bots.outfits.get(uid,()),parts=weapon.parts if weapon else ())
                 if brain else None)
 
     def face_target(self,brain,target,now):
@@ -231,7 +256,15 @@ class BotAI:
 
     def walk_towards(self,uid,destination,seconds,*,speed=None,arrival=None):
         actor=self.bots.actors[uid]
+        brain=self.brains[uid]
         point=actor['position']
+        if brain.route and (brain.route_goal is None or math.dist(destination,brain.route_goal)>300):
+            brain.route.clear()
+        if brain.route:
+            if math.dist(point,brain.route[0])<self.ARRIVAL_DISTANCE:
+                brain.route.pop(0)
+            if brain.route:
+                destination=brain.route[0]
         dx,dy=destination[0]-point[0],destination[1]-point[1]
         distance=math.hypot(dx,dy)
         if distance<(self.ARRIVAL_DISTANCE if arrival is None else arrival):
@@ -240,12 +273,13 @@ class BotAI:
         speed=self.WALK_SPEED if speed is None else speed
         step=min(distance,speed*seconds)
         if step<.1:return []
+        door_replies=self.open_door(uid,destination)
         side=actor.get('detour',1 if not self.bots.streamed or uid%2 else -1)
         for adjustment in (0,side*math.pi/4,-side*math.pi/4,side*math.pi/2,-side*math.pi/2):
             end=(point[0]+step*math.cos(angle+adjustment),point[1]+step*math.sin(angle+adjustment),point[2])
             accepted=self.visibility.walk(point,end)
             if accepted is None or accepted==point:continue
-            replies=self.stop_walking(uid) if actor.get('crouched') else []
+            replies=door_replies+(self.stop_walking(uid) if actor.get('crouched') else [])
             tick=self.motion_tick(self.previous_tick)
             first=actor.get('motion_end',tick) if actor.get('walking') else tick
             last=max(first+1,tick+1)
@@ -256,9 +290,57 @@ class BotAI:
             actor['motion_end']=last
             actor['heading']=heading
             if adjustment:actor['detour']=1 if adjustment>0 else -1
+            if adjustment and brain.blocked_since is None:
+                brain.blocked_since=self.previous_tick
+            elif not adjustment:
+                brain.blocked_since=None
+            self.plan_route(brain,point,destination)
             return replies+[peer_locomotion(uid,point,accepted,actor['sequence'],speed,heading,first,last,
                                            running=speed==self.RUN_SPEED)]
-        return self.stop_walking(uid)
+        if brain.blocked_since is None:brain.blocked_since=self.previous_tick
+        brain.route.clear()
+        self.plan_route(brain,point,destination)
+        return door_replies+self.stop_walking(uid)
+
+    def plan_route(self,brain,point,destination):
+        now=self.previous_tick
+        if (brain.route or brain.blocked_since is None or now-brain.blocked_since<.5
+                or now<brain.route_at or not self.navigation_available):return
+        self.navigation_available=False
+        brain.route_at=now+2
+        brain.route=local_route(self.visibility,point,destination)
+        brain.route_goal=destination
+
+    def open_door(self,uid,destination):
+        geometry=getattr(self.visibility,'doors',None)
+        if geometry is None:return []
+        point=self.bots.actors[uid]['position']
+        distance=math.dist(point[:2],destination[:2])
+        if distance<1:return []
+        end=tuple(point[i]+(destination[i]-point[i])*min(distance,250)/distance for i in (0,1))
+        start=(*point[:2],point[2]+90)
+        end=(*end,point[2]+90)
+        state=self.game.doors
+        for door,model,instance in geometry.candidates(start,end,35):
+            if (state.states.get(door.entity,door.initial)!=0
+                    or door.entity in state.destroyed
+                    or math.dist(point[:2],door.instance.position[:2])>300
+                    or abs(point[2]-door.instance.position[2])>220):continue
+            a,b=instance.local_ray(start,end)
+            if not model.blocks(a,b,35/instance.scale,'solid'):continue
+            # A wall between the actor and the handle still blocks interaction.
+            handle=(*door.instance.position[:2],point[2]+90)
+            if not self.visibility.clear(start,handle):
+                # Check the approach ray up to the near side of the door.
+                length=math.dist(start,handle)
+                near=tuple(start[i]+(handle[i]-start[i])*max(0,length-100)/max(1,length) for i in range(3))
+                if not self.visibility.clear(start,near):continue
+            value=1 if uid%2 else 2
+            replies=state.handle(struct.pack('>II',door.entity,value))
+            if replies:
+                self.events.append(dict(action='bot_open_door',uid=uid,entity=door.entity))
+            return replies
+        return []
 
     def search(self,uid,brain,dt):
         actor=self.bots.actors[uid]
@@ -347,8 +429,116 @@ class BotAI:
             template = self.loadouts[uid].primary
             brain = Brain(uid, now, 0x2000000000100 + uid - self.bots.FIRST_UID,
                           magazine=WEAPONS[template].capacity, weapon=template)
+            brain.observed_hp=self.bots.vitals[uid].current
+            if self.game.inventory is not None:
+                brain.kit=BotInventory(self.game,self.loadouts[uid])
+                brain.weapon_uid=brain.kit.inventory.items[1,1].uid
             self.brains[uid] = brain
+        current=self.bots.vitals[uid].current
+        if current<brain.observed_hp:
+            brain.hurt_at=now
+            brain.heal_at=0
+            brain.cover=None
+        brain.observed_hp=current
         return brain
+
+    def recover(self,brain,visible,feet,now,dt):
+        hp=self.bots.vitals[brain.uid]
+        if brain.kit is None or hp.current<=0:return None
+        inventory=brain.kit.inventory
+        if brain.heal_at and visible:
+            brain.heal_at=0
+        if brain.heal_at:
+            if now<brain.heal_at:
+                return self.stop(brain)+self.stop_walking(brain.uid,crouch=True)
+            template=brain.medicine
+            key=next((key for key,item in inventory.items.items()
+                      if item.kind==7 and item.template==template),None)
+            brain.heal_at=0
+            if key is not None and hp.current<hp.maximum:
+                item=inventory.items[key]
+                spec=MEDICINES[template]
+                amount=hp.heal(hp.maximum if spec.full_heal else spec.healing)
+                if item.count==1:del inventory.items[key]
+                else:inventory.items[key]=replace(item,count=item.count-1)
+                brain.observed_hp=hp.current
+                brain.cover=None
+                self.events.append(dict(action='bot_healed',uid=brain.uid,template=template,
+                                        healed=amount,current=hp.current))
+                return [hp.packet(brain.uid)]+self.stop_walking(brain.uid)
+        if hp.current>=700 or not math.isfinite(brain.hurt_at):return None
+        medicines=[item.template for item in inventory.items.values() if item.kind==7 and item.template in MEDICINES]
+        if not medicines:return None
+        point=self.bots.actors[brain.uid]['position']
+        if visible:
+            threat=(*feet[:2],feet[2]+150)
+            if brain.cover is not None:
+                if (math.dist(point,brain.cover)>self.ARRIVAL_DISTANCE
+                        and not self.visibility.sight_clear(threat,(*brain.cover[:2],brain.cover[2]+90))):
+                    brain.phase='seek_cover'
+                    return self.stop(brain)+self.walk_towards(brain.uid,brain.cover,dt,speed=self.RUN_SPEED)
+                brain.cover=None
+            if now<brain.cover_at:return None
+            brain.cover_at=now+1
+            angle=math.atan2(point[1]-feet[1],point[0]-feet[0])
+            for offset in (0,math.pi/2,-math.pi/2,math.pi):
+                candidate=(point[0]+500*math.cos(angle+offset),point[1]+500*math.sin(angle+offset),point[2])
+                cover=self.visibility.walk(point,candidate)
+                if cover is not None and not self.visibility.sight_clear(threat,(*cover[:2],cover[2]+90)):
+                    brain.cover=cover
+                    brain.phase='seek_cover'
+                    return self.stop(brain)+self.walk_towards(brain.uid,cover,dt,speed=self.RUN_SPEED)
+            return None
+        if now-brain.hurt_at<5:return None
+        # Prefer a short cast when it can heal the missing health in one use.
+        missing=hp.maximum-hp.current
+        template=min(medicines,key=lambda value:(MEDICINES[value].healing<missing,MEDICINES[value].seconds))
+        brain.medicine=template
+        brain.heal_at=now+MEDICINES[template].seconds
+        brain.phase='heal'
+        brain.target=None
+        self.events.append(dict(action='bot_heal_started',uid=brain.uid,template=template,deadline=brain.heal_at))
+        return self.stop(brain)+self.stop_walking(brain.uid,crouch=True)
+
+    def loot_nearby(self,brain,now,dt):
+        world=self.game.ground_loot
+        if brain.kit is None or world is None or not world.announced:return None
+        point=self.bots.actors[brain.uid]['position']
+        stack=world.stacks.get(brain.loot_entity)
+        if stack is not None and now>=brain.loot_until:
+            brain.loot_avoid[stack.entity]=now+20
+        if (stack is None or now>=brain.loot_until
+                or brain.kit.pickup_target(brain,stack.item) is None):
+            brain.loot_entity=None
+            if now<brain.loot_at:return None
+            brain.loot_at=now+1
+            brain.loot_avoid={entity:deadline for entity,deadline in brain.loot_avoid.items()
+                              if deadline>now and entity in world.stacks}
+            nearby=sorted((math.dist(point,stack.position),entity) for entity,stack in world.stacks.items()
+                          if entity not in brain.loot_avoid and abs(point[2]-stack.position[2])<180
+                          and math.dist(point[:2],stack.position[:2])<1800)
+            stack=next((world.stacks[entity] for _,entity in nearby[:24]
+                        if brain.kit.pickup_target(brain,world.stacks[entity].item) is not None),None)
+            if stack is None:return None
+            brain.loot_entity=stack.entity
+            brain.loot_until=now+10
+        brain.phase='loot'
+        if math.dist(point,stack.position)>170:
+            return self.walk_towards(brain.uid,stack.position,dt,arrival=130)
+        origin=(*point[:2],point[2]+90)
+        target=(*stack.position[:2],max(point[2],stack.position[2])+30)
+        if not self.visibility.clear(origin,target):
+            brain.loot_avoid[stack.entity]=now+10
+            brain.loot_entity=None
+            return None
+        replies=brain.kit.pickup(self.game,brain,stack,point)
+        brain.loot_entity=None
+        if replies:
+            if hasattr(self.population,'auto_item_ids'):
+                self.population.auto_item_ids.discard(stack.entity)
+            replies.append(self.equipment(brain.uid))
+            self.events.append(dict(action='bot_looted',uid=brain.uid,entity=stack.entity,template=stack.item.template))
+        return replies
 
     def rival_ready(self, uid, now):
         actor = self.bots.actors.get(uid)
@@ -394,7 +584,8 @@ class BotAI:
                 continue
             brain = self.brain_for(uid, now)
             if brain.reload_at and now >= brain.reload_at:
-                amount = min(WEAPONS[brain.weapon].capacity - brain.magazine, brain.reserve)
+                capacity=magazine_capacity(brain.kit.weapon(brain)) if brain.kit else WEAPONS[brain.weapon].capacity
+                amount = min(capacity - brain.magazine, brain.reserve)
                 brain.magazine += amount
                 brain.reserve -= amount
                 brain.reload_at = 0
@@ -408,7 +599,9 @@ class BotAI:
             origin = (*point[:2], point[2] + 150)
             victim = self.find_rival(uid, point, origin, now)
             if victim is None:
+                self.recover(brain,False,None,now,0)
                 continue
+            brain.heal_at=0
             feet = self.bots.actors[victim]['position']
             aim = self.aim_at(origin, (*feet[:2], feet[2] + 90))
             brain.magazine -= 1
@@ -458,6 +651,7 @@ class BotAI:
         self.events=[]
         dt=min(.5,max(0,now-self.previous_tick)) if self.previous_tick is not None else 0
         self.previous_tick=now
+        self.navigation_available=True
         g=self.game
         replies=[]
         retry=self.last_retries!=self.bots.retries
@@ -504,7 +698,11 @@ class BotAI:
                 brain.phase='preparing'
                 brain.sense_at=0
                 brain.opponent=None
+                brain.route.clear()
+                brain.loot_entity=None
+                brain.heal_at=0
             if not self.bots.vitals[uid].current:
+                brain.heal_at=0
                 replies.extend(self.stop(brain))
                 brain.phase='dead'
                 continue
@@ -520,7 +718,8 @@ class BotAI:
             # Reload progress is independent of whether the target is currently
             # observed; pausing perception must not reset the transfer timer.
             if brain.reload_at and now>=brain.reload_at:
-                amount=min(WEAPONS[brain.weapon].capacity-brain.magazine,brain.reserve)
+                capacity=magazine_capacity(brain.kit.weapon(brain)) if brain.kit else WEAPONS[brain.weapon].capacity
+                amount=min(capacity-brain.magazine,brain.reserve)
                 brain.magazine+=amount;brain.reserve-=amount;brain.reload_at=0
                 replies.append(self.equipment(uid))
                 self.events.append(dict(action='reloaded',uid=uid,magazine=brain.magazine,reserve=brain.reserve))
@@ -529,6 +728,8 @@ class BotAI:
             point=actor['position']
             zone_destination=self.zone_destination(actor,now) if self.mode!='target' else None
             if zone_destination is not None:
+                brain.heal_at=0
+                brain.cover=None
                 if brain.phase!='zone_run':replies.extend(self.stop(brain))
                 brain.phase='zone_run'
                 brain.target=brain.last_known=brain.opponent=None
@@ -544,6 +745,9 @@ class BotAI:
                 brain.target=None
                 brain.visible=False;brain.sense_at=0
                 brain.opponent=None
+                if self.mode=='combat' and now-brain.created>=self.WARMUP:
+                    recovery=self.recover(brain,False,None,now,dt)
+                    if recovery is not None:replies.extend(recovery)
                 continue
             if self.mode!='combat':
                 brain.phase=self.mode
@@ -553,11 +757,22 @@ class BotAI:
                 brain.phase='reload'
                 continue
             if not brain.magazine:
+                if not brain.reserve and brain.kit is not None:
+                    inventory=brain.kit.inventory
+                    ammunition=WEAPONS[brain.weapon].ammunition
+                    brain.reserve=inventory.reserve_for(ammunition)
+                    inventory.consume(brain.reserve,ammunition)
+                if not brain.reserve and brain.kit is not None and brain.kit.select(brain,0):
+                    replies.append(self.equipment(uid))
+                    continue
                 if brain.reserve:
                     brain.phase='reload'
                     brain.reload_at=now+self.RELOAD_SECONDS
                     if self.bots.streamed:replies.extend(self.stop_walking(uid,crouch=True))
-                else:brain.phase='empty'
+                else:
+                    brain.phase='empty'
+                    looted=self.loot_nearby(brain,now,dt)
+                    replies.extend(self.patrol(uid,dt) if looted is None else looted)
                 continue
             origin=(point[0],point[1],point[2]+150)
             # Local torso aim, consistent with the coarse body capsule and
@@ -592,6 +807,10 @@ class BotAI:
                 feet = None
             distance = math.dist(point, feet) if feet is not None else math.inf
             visible=brain.visible and distance<=self.DETECT_DISTANCE
+            recovery=self.recover(brain,visible,feet,now,dt)
+            if recovery is not None:
+                replies.extend(recovery)
+                continue
             if not visible:
                 brain.target=None
                 if now-brain.contact_at>self.MEMORY_SECONDS:
@@ -608,8 +827,12 @@ class BotAI:
                     brain.phase=brain.contact_phase
                     replies.extend(self.search(uid,brain,dt))
                 else:
-                    replies.extend(self.patrol(uid,dt))
+                    looted=self.loot_nearby(brain,now,dt)
+                    replies.extend(self.patrol(uid,dt) if looted is None else looted)
                 continue
+            if brain.kit is not None and not brain.reload_at and brain.firing is None and brain.kit.select(brain,distance):
+                replies.append(self.equipment(uid))
+                self.events.append(dict(action='bot_switched_weapon',uid=uid,weapon=brain.weapon))
             if distance>self.FIRE_DISTANCE:
                 brain.phase='chase'
                 brain.target=None

@@ -250,11 +250,19 @@ class MatchControls:
         try:
             x,y=map(int,point[:2])
             entries=json.loads(state.get(key,'[]'))
-            distance,px,py=min(((x-a)**2+(y-b)**2,a,b) for row in entries for a,b,_ in (row['position'],))
+            nearest=min(entries,key=lambda row:(x-row['position'][0])**2+(y-row['position'][1])**2)
+            px,py,_=nearest['position']
+            distance=(x-px)**2+(y-py)**2
         except (KeyError,TypeError,ValueError):
             return ''
         label=self.word(('最近车辆','Nearest vehicle') if key=='vehicles' else ('最近人机','Nearest bot'))
-        return f'{label} · {distance**.5/100:.0f} m · X {px/100:.0f} / Y {py/100:.0f}'
+        detail=f'{label} · {distance**.5/100:.0f} m · X {px/100:.0f} / Y {py/100:.0f}'
+        if key=='peers':
+            phases={'loot':('搜补物资','Looting'),'heal':('使用药品','Healing'),
+                    'seek_cover':('寻找掩体','Seeking cover')}
+            phase=phases.get(nearest.get('phase'))
+            if phase is not None:detail+=' · '+self.word(phase)
+        return detail
 
 
 class ServerWindow:
