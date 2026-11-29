@@ -37,11 +37,15 @@ class ServicePacingTests(unittest.TestCase):
         from types import SimpleNamespace
         stacks={1:SimpleNamespace(position=(0,0,6500)),2:SimpleNamespace(position=(500,0,6500)),
                 3:SimpleNamespace(position=(9000,0,6500))}
-        pending=deque([(0x821,struct.pack('>IQ',0,1)+bytes(10)),
+        peer=(0x25,b'peer movement')
+        pending=deque([peer,
+                       (0x821,struct.pack('>IQ',0,1)+bytes(10)),
                        (0x821,struct.pack('>IQ',0,3)+bytes(10)),
                        (0x821,struct.pack('>IQ',0,2)+bytes(10))])
         result=LandingTraffic().world_batch(pending,stacks,(0,0,6500))
-        self.assertEqual([struct.unpack_from('>Q',body,4)[0] for _,body in result],[1,2,3])
+        self.assertEqual([struct.unpack_from('>Q',body,4)[0] for _,body in result[:2]],[1,2])
+        self.assertEqual(result[2],peer)
+        self.assertEqual([struct.unpack_from('>Q',body,4)[0] for _,body in pending],[3])
     def test_diagnostic_disk_stall_does_not_hold_gameplay_thread(self):
         from service_log import ServiceLog
         entered=threading.Event()

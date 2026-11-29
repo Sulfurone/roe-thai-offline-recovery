@@ -80,17 +80,23 @@ class LandingTraffic:
         return not self.done
 
     def world_batch(self, pending, stacks, point):
-        # Reorder only consecutive ground-item introductions. Keep removals,
-        # vehicle states and bot lifecycle messages in their original order.
-        loot = []
-        while pending and pending[0][0] == 0x821:
-            _,body = pending[0]
+        # Ground-stack UIDs are independent of peer and vehicle messages.
+        # Only promote nearby introductions for items that still exist.
+        nearby = []
+        for index,(message,body) in enumerate(pending):
+            if message != 0x821:
+                continue
             stack = stacks.get(struct.unpack_from('>Q',body,4)[0])
-            if stack is None:
-                break
-            loot.append((math.dist(point,stack.position),pending.popleft()))
-        loot.sort(key=lambda entry:entry[0])
-        pending.extendleft(packet for _,packet in reversed(loot))
-        near = sum(distance <= self.NEAR_LOOT_DISTANCE for distance,_ in loot)
-        limit = max(self.WORLD_BATCH,min(self.NEAR_LOOT_BATCH,near))
-        return [pending.popleft() for _ in range(min(limit,len(pending)))]
+            if stack is not None:
+                distance = math.dist(point,stack.position)
+                if distance <= self.NEAR_LOOT_DISTANCE:
+                    nearby.append((distance,index))
+        replies = []
+        if nearby:
+            indices = [index for _,index in sorted(nearby)[:self.NEAR_LOOT_BATCH]]
+            replies = [pending[index] for index in indices]
+            for index in sorted(indices,reverse=True):
+                del pending[index]
+        for _ in range(min(self.WORLD_BATCH-len(replies),len(pending))):
+            replies.append(pending.popleft())
+        return replies

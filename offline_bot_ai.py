@@ -1090,11 +1090,14 @@ class BotAI:
         if self.driving is not None and self.driving.trips:
             if zone is not None:
                 for trip in self.driving.trips.values():
-                    trip.destination = (zone.x, zone.y, trip.destination[2])
+                    trip.retarget((zone.x,zone.y,trip.destination[2]),now)
             def should_dismount(uid,point):
-                return (self.squads is not None and self.squads.rescue_target(uid) is not None
-                        or self.enemy_in_sight(uid,point,now,active and self.is_detailed(uid),
-                                              rivals and self.rival_ready(uid,now)) is not None)
+                if self.squads is not None and self.squads.rescue_target(uid) is not None:
+                    return 'rescue'
+                if self.enemy_in_sight(uid,point,now,active and self.is_detailed(uid),
+                                       rivals and self.rival_ready(uid,now)) is not None:
+                    return 'combat'
+                return None
 
             replies.extend(self.driving.tick(now,self.motion_tick(now),self.mode=='combat',should_dismount))
             self.events.extend(self.driving.events)

@@ -127,12 +127,15 @@ class SquadTests(unittest.TestCase):
         control.spawn_vehicle(start)
         car_uid,car=next(iter(control.vehicles.items()))
         destination=(start[0]+8000,start[1],start[2])
+        with patch.object(ai.driving,'destination_step',return_value=None):
+            self.assertEqual(ai.driving.board(uid,car,destination,97),[])
+        self.assertNotIn(car_uid,control.bot_drivers)
         self.assertTrue(ai.driving.board(uid,car,destination,100))
         obstacle=(start[0]+450,start[1]+150,start[2]+100,30)
         ai.driving.visibility=StaticVisibility(population.terrain,[obstacle])
         self.assertIsNone(ai.driving.destination_step(car_uid,start,0,40,850,5))
         self.assertIsNotNone(ai.driving.destination_step(car_uid,start,0,40,200,5))
-        wall=[(start[0]+450,start[1]+y,start[2]+100,140) for y in range(-5000,5001,180)]
+        wall=[(start[0]+180,start[1]+y,start[2]+100,140) for y in range(-1800,1801,90)]
         ai.driving.visibility=StaticVisibility(population.terrain,wall)
         replies={}
         for now in (100.25,101.0,101.9):
@@ -142,6 +145,26 @@ class SquadTests(unittest.TestCase):
         self.assertEqual(car.vehicle_position,start)
         self.assertNotIn(car_uid,control.bot_drivers)
         self.assertNotIn('vehicle_config',bots.actors[uid])
+        self.assertEqual(ai.driving.events[0]['reason'],'blocked')
+
+    def test_driver_keeps_its_seat_when_a_temporary_obstacle_clears(self):
+        _,bots,_,ai,population=setup()
+        uid=bots.FIRST_UID
+        control=population.control
+        control.vehicle_template=jeep_template()
+        start=bots.actors[uid]['position']
+        control.spawn_vehicle(start)
+        car_uid,car=next(iter(control.vehicles.items()))
+        destination=(start[0]+8000,start[1],start[2])
+        self.assertTrue(ai.driving.board(uid,car,destination,100))
+        with patch.object(ai.driving,'destination_step',return_value=None):
+            replies=dict(ai.driving.tick(100.25,10,True,lambda *_:None))
+        self.assertNotIn(0x6544,replies)
+        self.assertEqual(control.bot_drivers[car_uid],uid)
+        replies=dict(ai.driving.tick(100.5,15,True,lambda *_:None))
+        self.assertNotIn(0x6544,replies)
+        self.assertGreater(car.vehicle_position[0],start[0])
+        self.assertIsNone(ai.driving.trips[uid].blocked_at)
 
     def test_all_inserted_participants_load_early_and_allies_keep_their_models(self):
         game,bots,squads,_,population=setup(63)

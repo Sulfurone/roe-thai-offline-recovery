@@ -41,6 +41,12 @@ class Trip:
     distance_to_goal: float = math.inf
     detour_side: int = 1
 
+    def retarget(self, destination, now):
+        if destination[:2] != self.destination[:2]:
+            self.progress_at = now
+            self.distance_to_goal = math.inf
+        self.destination = destination
+
 
 class BotDriving:
     def __init__(self, population, bots, visibility):
@@ -76,8 +82,15 @@ class BotDriving:
                 or not self.visibility.clear((*start[:2], start[2] + 100), (*end[:2], end[2] + 100))):
             return []
         heading = math.atan2(destination[1] - end[1], destination[0] - end[0])
-        self.trips[uid] = Trip(car.vehicle_uid, destination, now, now, end[2] - floor, heading,
-                               progress_at=now, distance_to_goal=math.dist(end[:2],destination[:2]))
+        remaining = math.dist(end[:2],destination[:2])
+        trip = Trip(car.vehicle_uid,destination,now,now,end[2]-floor,heading,
+                    progress_at=now,distance_to_goal=remaining)
+        first_step = self.route_step(trip,end,heading,remaining,350,.25)
+        if first_step is None:
+            self.retry_at[uid] = now+3
+            return []
+        trip.heading = first_step[1]
+        self.trips[uid] = trip
         self.control.bot_drivers[car.vehicle_uid] = uid
         actor['vehicle_config'] = car.vehicle_config
         actor.pop('ground_wire_position', None)
@@ -149,11 +162,11 @@ class BotDriving:
         turn = math.remainder(desired-trip.heading,math.tau)
         aim = trip.heading + max(-.65,min(.65,turn))
         side = trip.detour_side
-        for angle, pace, offsets in (
-                (aim,speed,(0., .38*side, -.38*side, .68*side, -.68*side)),
-                (trip.heading,min(speed,350),(0., .45*side, -.45*side, .9*side, -.9*side, 1.35*side, -1.35*side))):
+        for angle, pace, preview, offsets in (
+                (aim,speed,CAR_LOOKAHEAD,(0., .38*side, -.38*side, .68*side, -.68*side)),
+                (trip.heading,min(speed,350),CAR_CRAWL_LOOKAHEAD,
+                 (0., .45*side, -.45*side, .9*side, -.9*side, 1.35*side, -1.35*side))):
             distance = pace*elapsed
-            preview = CAR_LOOKAHEAD if pace == speed else CAR_CRAWL_LOOKAHEAD
             lookahead = max(distance,min(preview,remaining-450))
             for offset in offsets:
                 heading = angle+offset
