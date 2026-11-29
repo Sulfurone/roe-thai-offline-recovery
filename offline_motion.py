@@ -94,15 +94,6 @@ def aircraft_spawn_heading(body, endpoint, *, origin=None):
     return bytes(updated)
 
 
-def aircraft_route_notice(origin, endpoint):
-    """Thai SCENE_AIRDROP_START: two complete position DTOs for the UI."""
-    for point in (origin,endpoint):
-        if len(point)!=3 or any(type(value) is not int or abs(value)>=2000000 for value in point):
-            raise ValueError('Invalid aircraft map route')
-    if origin==endpoint:raise ValueError('Aircraft map route must have a direction')
-    return 0x4a6,struct.pack('>3iB3iB',*origin,0,*endpoint,0)
-
-
 def aircraft_scene_at_origin(body, origin):
     """Move the initial actor in the Thai scene-cross-map 0x0DCF fixture."""
     # The original reader decodes wire offset 1344 to scene DTO +0x65c.

@@ -278,6 +278,7 @@ class ControlSession:
             game.pickup_drop_anchor=None
             self.active_vehicle = car.vehicle_uid
             game.seated, game.seat = True, car.seat
+            game.map_vehicle_config = car.vehicle_config
             game.vehicle_position = car.vehicle_position
             game.player_position = car.vehicle_position
         elif self.active_vehicle == car.vehicle_uid:

@@ -42,7 +42,7 @@ class BotSquads:
 
     def position(self, uid):
         if uid == self.game.actor_uid:
-            return self.game.player_position
+            return self.game.vehicle_position if self.game.seated else self.game.player_position
         actor = self.bots.actors.get(uid)
         return actor['position'] if actor else self.game.vehicle_position
 
@@ -94,11 +94,21 @@ class BotSquads:
             health = hp.current if hp is not None else 1000
             name = self.player_name if uid == self.game.actor_uid else (self.bots.name_for(uid) + '\0').encode('ascii')
             point = tuple(round(value) for value in self.position(uid))
+            actor=self.bots.actors.get(uid)
+            own=uid==self.game.actor_uid
+            aboard=(self.game.seated if own else actor is None and self.game.seated
+                    and self.game.vehicle_config==4 and self.game.aircraft_exit_at is None)
+            vehicle=(getattr(self.game,'map_vehicle_config',self.game.vehicle_config) if own
+                     else self.game.vehicle_config) if aboard else 0
+            airborne=bool(actor and actor.get('airborne')) if not own else (
+                not aboard and self.game.deployment_phase in ('descending','freefall','parachute'))
             body += struct.pack('>QI', uid, len(name)) + name
-            body += struct.pack('>3iB5If', *point, 0, 1000, health, 0, 0, 0, 0.)
+            # DD5920 +A5 is the EuVehicleTable config ID. Zero overwrites
+            # the native map's Chopper/Glider/Car state with Normal.
+            body += struct.pack('>3iB5If', *point, 0, 1000, health, 0, 0, vehicle, 0.)
             # The callback derives death from HP. The trailing bytes indicate
             # offline/special states; they are not death flags.
-            body += bytes(28)
+            body += bytes(26)+struct.pack('>BB',0,int(airborne))
         return 0x0d70, body + struct.pack('>Q', 1)
 
     def tick(self, now):

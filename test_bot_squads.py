@@ -9,7 +9,6 @@ from offline_bot_descent import BotInsertion
 from offline_bot_squads import BotSquads
 from offline_combat import BotCombat, Shot
 from offline_gameplay import OfflineGameplay
-from offline_motion import aircraft_route_notice
 from offline_population import WorldPopulation
 from offline_round_result import LocalRoundResult
 from offline_visibility import StaticVisibility
@@ -35,6 +34,19 @@ def setup(count=7):
 
 
 class SquadTests(unittest.TestCase):
+    def test_native_map_preserves_the_live_aircraft_state_and_position(self):
+        game,bots,squads,_,_=setup()
+        game.seated=True;game.vehicle_config=4
+        game.vehicle_position=(200000,210000,75000)
+        body=squads.native_snapshot()[1]
+        length=struct.unpack_from('>I',body,12)[0]
+        offset=16+length
+        self.assertEqual(struct.unpack_from('>3i',body,offset),game.vehicle_position)
+        self.assertEqual(struct.unpack_from('>I',body,offset+29)[0],4)
+        game.seated=False
+        body=squads.native_snapshot()[1]
+        self.assertEqual(struct.unpack_from('>I',body,offset+29)[0],0)
+
     def test_legacy_duo_choice_also_allocates_matching_teams(self):
         game=OfflineGameplay();bots=roster(63)
         squads=BotSquads(game,bots,size=2)
@@ -204,20 +216,18 @@ class SquadTests(unittest.TestCase):
         self.assertEqual(insertion.routes[bots.FIRST_UID].start,game.route_position_at(12))
         self.assertEqual(insertion.routes[bots.FIRST_UID].jump_at,112)
 
-    def test_opening_sends_complete_route_without_changing_short_movement_targets(self):
+    def test_opening_retains_native_launch_without_spurious_airdrop_event(self):
         origin=(409400,45262,75000);end=(200,388621,75000)
-        game=OfflineGameplay(vehicle_config=4,aircraft_continue_route=True,aircraft_map_route=True,
+        game=OfflineGameplay(vehicle_config=4,aircraft_continue_route=True,
                              aircraft_route_end=end,aircraft_route_speed=5000)
         game.vehicle_position=origin
         packets=game.board(now=100)
-        notice=next(body for mid,body in packets if mid==0x4a6)
-        self.assertEqual(struct.unpack('>3iB3iB',notice),(*origin,0,*end,0))
+        self.assertNotIn(0x4a6,[mid for mid,_ in packets])
         self.assertFalse(game.board(now=101))
         game.actor_ready=True
         targets=[struct.unpack_from('>3i',body,8) for mid,body in game.tick(100.25) if mid==0x6563]
         self.assertTrue(targets)
         self.assertLess(math.dist(origin,targets[0]),5000)
-        with self.assertRaises(ValueError):aircraft_route_notice(origin,origin)
 
 
 if __name__=='__main__':unittest.main()

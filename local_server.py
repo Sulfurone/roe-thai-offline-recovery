@@ -795,7 +795,6 @@ def main():
                         opening_airdrop=args.gameplay_opening_airdrop,
                         opening_glider_body=opening_glider_body,landing_height=landing_height,
                         aircraft_route_end=aircraft_end,aircraft_continue_route=args.gameplay_random_aircraft_route,
-                        aircraft_map_route=args.gameplay_random_aircraft_route,
                         vehicle_config=args.gameplay_vehicle_config,
                         actor_uid=TYPED_ACTOR_UID if args.gameplay_typed_uids else ACTOR_UID,
                         vehicle_uid=TYPED_VEHICLE_UID if args.gameplay_typed_uids else JEEP_UID,
