@@ -1005,6 +1005,8 @@ def main():
                                 raise ValueError('Lobby start push exceeds the wire bound')
                             response = struct.pack('>IHI', 1, push_id, push_id) + push_body
                             send(connection, 0, body=encrypt(response, key))
+                            if push_id == 0x6ef7 and len(push_body) >= 8:
+                                lobby.room_id = struct.unpack_from('>Q', push_body)[0]
                             if push_id == 0x0dcf:
                                 match_scene_sent = True
                             emit('lobby_start_push_sent', message_id=push_id, body_bytes=len(push_body), source=str(push_path))

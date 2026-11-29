@@ -256,6 +256,10 @@ class NativeLobbyTests(unittest.TestCase):
             if native_lobby:
                 argv.append('--native-lobby')
             if flight_rematch:
+                room = root / 'room.bin'
+                room.write_bytes(struct.pack('>Q', 7))
+                first_push_index = argv.index('--push-after-team')
+                argv[first_push_index:first_push_index] = ['--push-after-team', f'0x6ef7:{room}']
                 plane = root / 'plane.bin'
                 spawn = struct.pack('>Q', JEEP_UID) + plane_body()[8:]
                 plane.write_bytes(spawn)
@@ -328,6 +332,8 @@ class NativeLobbyTests(unittest.TestCase):
                             self.assertEqual(receive()[0], 0x3e81)
                             self.assertTrue(profile.exists())
                             send(0x7037 if flight_rematch else 0x6e29, struct.pack('>I', 1 if flight_rematch else 3))
+                        if flight_rematch:
+                            self.assertEqual(receive(), (0x6ef7, room.read_bytes()))
                         self.assertEqual(receive(), (0x1234, push.read_bytes()))
                         self.assertEqual(receive(), (team_start_id, push.read_bytes()))
                         if flight_rematch:
@@ -355,11 +361,14 @@ class NativeLobbyTests(unittest.TestCase):
                             # arm the next world's clock while in the lobby.
                             send(0x002a, struct.pack('>I3i', 1, 325800, 271700, 6501))
                             send(0x702f, b'\0')
+                            self.assertEqual(receive(), (0x6efe, struct.pack('>QI', 7, 0)))
                             self.assertEqual(receive()[0], 0x7030)
                             self.assertEqual(receive(), (0x6e2c, bytes(4)))
                             self.assertEqual(receive(), (0x7038, bytes(8)))
                             self.assertEqual(receive()[0], 0x701e)
                             self.assertEqual([receive()[0] for _ in range(5)], [0x5fb] + [0x3e82]*4)
+                            send(0x6efd, room.read_bytes())
+                            self.assertEqual(receive(), (0x6efe, struct.pack('>QI', 7, 0)))
                             send(0x0dcd, lobby_notice)
                             send(0x6e2b, b'\0')
                             self.assertEqual(receive(), (0x6e2c, bytes(4)))
@@ -367,6 +376,7 @@ class NativeLobbyTests(unittest.TestCase):
                             self.assertEqual(receive(),(0x7022,bytes(8)))
                             self.assertEqual(receive(),(0x702c,bytes(8)))
                             send(0x6e29, struct.pack('>I', 1))
+                            self.assertEqual(receive(), (0x6ef7, room.read_bytes()))
                             self.assertEqual(receive(), (0x1234, push.read_bytes()))
                             self.assertEqual(receive(), (0x0dcf, push.read_bytes()))
                             send(0x0dcd, map_notice)
@@ -379,6 +389,7 @@ class NativeLobbyTests(unittest.TestCase):
                             # no-team snapshot alone leaves the mode UI stale.
                             send(0x02dd, struct.pack('>QII', 2, 0, 0))
                             send(0x702f, b'\0')
+                            self.assertEqual(receive(), (0x6efe, struct.pack('>QI', 7, 0)))
                             snapshot_id, snapshot = receive()
                             self.assertEqual(snapshot_id, 0x7030)
                             self.assertNotEqual(struct.unpack_from('>I', snapshot)[0], 0)

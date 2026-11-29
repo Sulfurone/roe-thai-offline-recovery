@@ -168,6 +168,7 @@ class NativeLobby:
         self.team_panel_sent = False
         self.start_requested = False
         self.return_pending = False
+        self.room_id = None
         self.in_team = True
         self.member_count = struct.unpack_from('>I', team_body, 28)[0]
         if self.state_file and self.state_file.exists():
@@ -237,13 +238,24 @@ class NativeLobby:
 
     def handle(self, message, body):
         """Return None for unrelated game traffic, a list for consumed requests."""
+        if message == 0x6efd and len(body) == 8 and not self.start_requested:
+            # The client may still send its room-exit click while handling
+            # the return messages. Acknowledge it even if we already left.
+            self.room_id = None
+            return [(0x6efe, body + bytes(4))]
         if message == 0x702f and len(body) == 1:
             # A successful team snapshot always puts the client in team mode.
             # The original no-team branch accepts a nonzero result DWORD.
             team = bytearray(self.team_body())
             if not self.mode:
                 struct.pack_into('>I',team,0,1)
-            replies = [(0x7030,bytes(team))]
+            replies = []
+            if self.return_pending and self.room_id is not None:
+                # The match bootstrap opens a custom room. Clear it before
+                # refreshing the matchmaking lobby so its overlay closes.
+                replies.append((0x6efe, struct.pack('>QI', self.room_id, 0)))
+                self.room_id = None
+            replies.append((0x7030, bytes(team)))
             if self.return_pending:
                 replies.append(MATCH_CANCELLED)
                 if not self.mode:
