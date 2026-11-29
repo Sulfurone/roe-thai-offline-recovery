@@ -345,6 +345,9 @@ class NativeLobbyTests(unittest.TestCase):
                                 self.assertEqual(receive()[0], 0x3e82)
                             # Lobby scene readiness is not a gameplay load event.
                             send(0x0dcd, lobby_notice if flight_rematch else bytes(4))
+                            if flight_rematch:
+                                expected_team = NativeLobby(team_template()).team_body()[4:]
+                                self.assertEqual(receive(), (0x7025, expected_team))
                             # A subsequent request is answered before the scene push.
                             mode = 2
                             send(0x702b, struct.pack('>I', mode))

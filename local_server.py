@@ -1232,6 +1232,13 @@ def main():
                                 lobby_replies = [MATCH_CANCELLED]
                             else:
                                 lobby_replies = lobby.handle(message_id, request_body) if lobby is not None else None
+                            if (native_scene and message_id == 0x0dcd and len(request_body) == 4
+                                    and lobby_load_notice is None and lobby.team_panel_sent
+                                    and lobby.in_team and not lobby.start_requested):
+                                # The first team query precedes the local avatar's
+                                # scene. Refresh the panel once its leader can be
+                                # identified, enabling the native fill checkbox.
+                                lobby_replies = [(0x7025, lobby.team_body()[4:])]
                             if lobby_replies is not None:
                                 for response_id, response_body in lobby_replies:
                                     response = struct.pack('>IHI', 1, response_id, response_id) + response_body
