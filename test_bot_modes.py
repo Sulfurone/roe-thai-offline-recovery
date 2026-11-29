@@ -462,7 +462,18 @@ class BotModeTests(unittest.TestCase):
                 mailbox.publish(hub.snapshot())
                 state=client.state()
                 self.assertEqual(state['seq'],str(seq))
-            self.assertEqual((state['bot_damage'],state['bot_accuracy'],state['hour']),('40','100','0'))
+            self.assertEqual((state['bot_damage'],state['bot_accuracy'],state['hour'],state['clock_synced']),('40','100','0','1'))
+            # After the one-shot match clock is synced, changing hour queues it for the next match instead of sending a dead duplicate 0x4816.
+            seq2=client.send(dict(action='time',hour=21))
+            mailbox.poll(hub)
+            cmd2=hub.take()
+            replies2,message2=control.execute(cmd2)
+            self.assertEqual(replies2,[])
+            self.assertIn('下一局',message2)
+            hub.finish(cmd2['id'],'sent',message2)
+            hub.update(**control.snapshot())
+            mailbox.publish(hub.snapshot())
+            self.assertEqual((client.state()['seq'],client.state()['hour']),(str(seq2),'21'))
         game.inventory=None
         ai.damage_player(uid,(*game.player_position[:2],game.player_position[2]+90))
         self.assertEqual(game.vitals.current,960)
@@ -473,6 +484,36 @@ class BotModeTests(unittest.TestCase):
         for command in (dict(action='bot_settings',damage=-1,accuracy=100),
                         dict(action='bot_settings',damage=40,accuracy=101),dict(action='time',hour=24)):
             with self.assertRaises(ValueError):validate_command(command)
+
+    def test_pre_match_time_and_bot_settings_work_while_connected_in_lobby(self):
+        game,bots,ai,_=setup()
+        game.actor_ready=False
+        control=ControlSession(game,clock_enabled=True,initial_hour=12)
+        control.bot_ai=ai
+        with tempfile.TemporaryDirectory() as folder:
+            mailbox=IngameMailbox(folder)
+            hub=ControlHub()
+            client=MailboxClient(mailbox.directory)
+            snap=control.snapshot()
+            snap['connected']=True
+            snap['ready']=False
+            hub.update(**snap)
+            mailbox.publish(hub.snapshot())
+            state=client.state()
+            self.assertEqual((state['connected'],state['ready'],state['hour'],state['clock_synced']),('1','0','12','0'))
+            with self.assertRaises(RuntimeError):
+                client.send(dict(action='weather',weather_id=2,transition=15))
+            seq=client.send(dict(action='time',hour=22))
+            mailbox.poll(hub)
+            cmd=hub.take()
+            replies,message=control.execute(cmd)
+            self.assertEqual(replies,[])
+            self.assertIn('开局时间',message)
+            hub.finish(cmd['id'],'sent',message)
+            snap=control.snapshot(); snap['connected']=True; snap['ready']=False
+            hub.update(**snap); mailbox.publish(hub.snapshot())
+            state=client.state()
+            self.assertEqual((state['seq'],state['hour'],state['clock_synced']),(str(seq),'22','0'))
 
 
 if __name__=='__main__':unittest.main()

@@ -5,7 +5,7 @@ import json
 import math
 import time
 
-from offline_control import validate_command
+from offline_control import PRE_MATCH_CONTROLS, validate_command
 
 
 def nearby_hint(state,key,title):
@@ -97,7 +97,11 @@ class MailboxClient:
     def send(self, command):
         command = validate_command(command)
         state = self.state()
-        if state.get('ready') != '1':
+        action = command['action']
+        if action in PRE_MATCH_CONTROLS:
+            if state.get('connected') != '1' and state.get('ready') != '1':
+                raise RuntimeError('等待游戏连接后再操作')
+        elif state.get('ready') != '1':
             raise RuntimeError('等待角色进入地图后再操作')
         if self.pending is not None:
             raise RuntimeError('上一条操作正在等待服务回执')

@@ -43,7 +43,7 @@ class ControlSession:
     EXIT_RETRY_WINDOW = 2.0
     EXIT_RETRY_INTERVAL = .15
 
-    def __init__(self, gameplay=None, vehicle_template=None,client_boarding=False,exit_visibility=None,*,clock_enabled=False):
+    def __init__(self, gameplay=None, vehicle_template=None,client_boarding=False,exit_visibility=None,*,clock_enabled=False,initial_hour=None):
         self.gameplay = gameplay
         self.vehicle_template = vehicle_template
         self.vehicles = {}
@@ -64,7 +64,8 @@ class ControlSession:
         self.vehicle_impacts=None
         self.weather_id = None
         self.clock_enabled = clock_enabled
-        self.hour = None
+        self.hour = initial_hour
+        self.clock_synced = False
         self.placement_map = None
         self.placement_random = random.Random()
         if vehicle_template is not None:
@@ -83,7 +84,7 @@ class ControlSession:
                     seated=bool(game and game.seated),
                     position=list(game.player_position) if game and game.actor_ready and position_ready else None,
                     weather_id=self.weather_id,
-                    clock_enabled=self.clock_enabled, hour=self.hour,
+                    clock_enabled=self.clock_enabled, hour=self.hour, clock_synced=self.clock_synced,
                     ground_items=len(game.ground_loot.stacks) if game and game.ground_loot else 0,
                     weapons_enabled=bool(game and game.ground_loot),
                     vehicles_enabled=bool(game and self.vehicle_template),
@@ -111,14 +112,6 @@ class ControlSession:
     def execute(self, command):
         command = validate_command({k: v for k, v in command.items() if k != 'id'})
         game = self.gameplay
-        if game is None or not game.actor_ready:
-            raise ValueError('等待角色进入地图')
-        if game.vitals_enabled and not game.vitals.current:
-            raise ValueError('角色已死亡，当前回合不能继续操作')
-        if command['action']=='bots':
-            if self.bot_ai is None:raise ValueError('当前入口未启用机器人')
-            mode=command['mode']
-            return self.bot_ai.set_mode(self.bot_ai.MODES[mode]),'机器人模式：'+BOT_MODE_NAMES[mode]
         if command['action']=='bot_settings':
             if self.bot_ai is None:raise ValueError('当前入口未启用人机')
             self.bot_ai.bullet_damage=command['damage']
@@ -127,9 +120,24 @@ class ControlSession:
         if command['action'] == 'time':
             if not self.clock_enabled:raise ValueError('当前入口未同步游戏时钟')
             hour=command['hour']
-            packet=environment_clock(hour)
             self.hour=hour
-            return [packet], f'已将游戏时间设为 {hour:02d}:00'
+            if (game is not None and game.actor_ready
+                    and (not game.vitals_enabled or game.vitals.current)
+                    and not self.clock_synced):
+                packet=environment_clock(hour)
+                self.clock_synced=True
+                return [packet], f'已将游戏时间设为 {hour:02d}:00'
+            if self.clock_synced:
+                return [], f'已预约下一局时间 {hour:02d}:00（泰服时钟每局仅同步一次，本局已锁定，下一局生效）'
+            return [], f'已将开局时间设为 {hour:02d}:00，进入对局后自动生效'
+        if game is None or not game.actor_ready:
+            raise ValueError('等待角色进入地图')
+        if game.vitals_enabled and not game.vitals.current:
+            raise ValueError('角色已死亡，当前回合不能继续操作')
+        if command['action']=='bots':
+            if self.bot_ai is None:raise ValueError('当前入口未启用机器人')
+            mode=command['mode']
+            return self.bot_ai.set_mode(self.bot_ai.MODES[mode]),'机器人模式：'+BOT_MODE_NAMES[mode]
         if command['action'] == 'weather':
             self.weather_id = command['weather_id']
             return [environment_weather(self.weather_id, command['transition'])], f"已发送{WEATHER_NAMES[self.weather_id]}，过渡 {command['transition']} 秒"
@@ -188,15 +196,70 @@ class ControlSession:
                 raise
             return replies, f"已发送 {count} 把 {WEAPON_NAMES[command['template']]} 与 {ammo} 发弹药，距角色 {command['distance']} 米"
         if self.placement_map is not None:
-            spot = self.placement_map.spawn_spot(game.player_position,self.placement_random,'vehicle',
-                [car.vehicle_position[:2] for car in self.vehicles.values()])
+            spot = self.find_vehicle_spot(game.player_position, distance)
             if spot is None:
-                raise ValueError('附近道路没有合适的停车位置')
+                spot = self.placement_map.spawn_spot(game.player_position,self.placement_random,'vehicle',
+                    [car.vehicle_position[:2] for car in self.vehicles.values()])
+            if spot is None:
+                raise ValueError('附近没有合适的空地或道路可以刷新车辆')
             replies=self.spawn_vehicle(spot,command['config'])
             actual=round(math.dist(game.player_position[:2],spot[:2])/100)
-            return replies,f'已发送路边{LAND_VEHICLES[command["config"]].name}，距角色约 {actual} 米；X {spot[0]/100:.1f}，Y {spot[1]/100:.1f}'
+            return replies,f'已在附近刷新{LAND_VEHICLES[command["config"]].name}，距角色约 {actual} 米；X {spot[0]/100:.1f}，Y {spot[1]/100:.1f}'
         replies = self.spawn_vehicle((x + distance, y, z + 100),command['config'])
         return replies, f"已发送{LAND_VEHICLES[command['config']].name}，距角色 {command['distance']} 米"
+
+    def find_vehicle_spot(self, position, distance):
+        terrain = self.placement_map
+        visibility = self.exit_visibility
+        if terrain is None or not hasattr(terrain, 'height_at'):
+            return None
+        px, py, pz = position
+        width = getattr(terrain, 'width', 409600)
+        occupied = [car.vehicle_position[:2] for car in self.vehicles.values()]
+        rings = []
+        for delta in (0, 150, -150, 350, 600, 900, 1300, 1800, 2500, 3500, 5000):
+            radius = max(450, distance + delta)
+            if radius not in rings:
+                rings.append(radius)
+        near_houses = getattr(terrain, 'near_houses', None)
+        for max_slope in (160, 260):
+            for radius in rings:
+                best = None
+                for index in range(16):
+                    angle = index * math.tau / 16
+                    cx = round(px + radius * math.cos(angle))
+                    cy = round(py + radius * math.sin(angle))
+                    if not (400 <= cx <= width - 400 and 400 <= cy <= width - 400):
+                        continue
+                    if any(math.hypot(cx - ox, cy - oy) < 480 for ox, oy in occupied):
+                        continue
+                    heights = [terrain.height_at(cx + dx, cy + dy)
+                               for dx, dy in ((0, 0), (200, 0), (-200, 0), (0, 200), (0, -200))]
+                    if any(v is None or not math.isfinite(v) or v < 6490 for v in heights):
+                        continue
+                    slope = max(heights) - min(heights)
+                    if slope > max_slope:
+                        continue
+                    floor = heights[0]
+                    if visibility is not None:
+                        if not (visibility.clear((cx, cy, floor + 45), (cx, cy, floor + 340), padding=80)
+                                and visibility.clear((cx - 130, cy, floor + 90), (cx + 130, cy, floor + 90), padding=55)
+                                and visibility.clear((cx, cy - 130, floor + 90), (cx, cy + 130, floor + 90), padding=55)
+                                and visibility.clear((cx - 130, cy, floor + 170), (cx + 130, cy, floor + 170), padding=55)
+                                and visibility.clear((cx, cy - 130, floor + 170), (cx, cy + 170, floor + 170), padding=55)):
+                            continue
+                        los = visibility.clear((px, py, pz + 120), (cx, cy, floor + 120), padding=20)
+                    else:
+                        if near_houses is not None and any(
+                                math.hypot(cx - h[0], cy - h[1]) < h[2] + 200 for h in near_houses(cx, cy)):
+                            continue
+                        los = True
+                    score = (0 if los else 1, abs(floor - pz), slope, abs(math.hypot(cx - px, cy - py) - distance))
+                    if best is None or score < best[0]:
+                        best = (score, (cx, cy, round(floor) + 100))
+                if best is not None:
+                    return best[1]
+        return None
 
     def spawn_vehicle(self, position,config=101):
         """Shared allocator/routing for manually and automatically placed Jeeps."""

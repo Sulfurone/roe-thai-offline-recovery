@@ -20,7 +20,7 @@ sys.path.insert(0,str(ROOT / 'recovery' if (ROOT / 'recovery').is_dir() else ROO
 from ingame_client import MailboxClient
 from offline_bot_ai import BotAI
 from offline_control import (AMMO_NAMES, CONTROL_CAPABILITIES, MAX_BOT_ACCURACY, MAX_BOT_DAMAGE,
-                             SEATED_CONTROLS, WEATHER_NAMES, WEAPON_NAMES)
+                             PRE_MATCH_CONTROLS, SEATED_CONTROLS, WEATHER_NAMES, WEAPON_NAMES)
 from offline_items import SPAWNABLE_EXTRA_ITEMS
 from offline_vehicles import SPAWNABLE_LAND_VEHICLES
 from offline_weapons import WEAPONS
@@ -225,32 +225,44 @@ class MatchControls:
     def refresh(self):
         state=self.snapshot
         ready=state.get('ready')=='1'
+        connected=state.get('connected')=='1' or ready
+        clock_synced=state.get('clock_synced')=='1'
         busy=self.client is not None and self.client.pending is not None
         seated=state.get('seated')=='1'
         point=state.get('position','').split(',')
-        status=self.word(('进入对局后可操作','Enter a match to enable controls'))
+        status=self.word(('等待游戏连接','Waiting for game connection'))
         if ready:
             status=self.word(('对局已连接','Match connected'))
             if len(point)==3 and all(v.lstrip('-').isdigit() for v in point):
                 status+='  ·  X {:.0f} / Y {:.0f} m'.format(*(int(v)/100 for v in point[:2]))
+        elif connected:
+            status=self.word(('大厅已连接 · 可先设开局时间和人机参数','Lobby connected · Set match time and bot settings'))
         self.status.configure(text=status)
         for button,action in self.actions:
             capability=CONTROL_CAPABILITIES.get(action)
-            enabled=(ready and not busy and (capability is None or state.get(capability)=='1')
+            active=connected if action in PRE_MATCH_CONTROLS else ready
+            enabled=(active and not busy and (capability is None or state.get(capability)=='1')
                      and (not seated or action in SEATED_CONTROLS))
             button.state(('!disabled',) if enabled else ('disabled',))
         detail=self.result
         if detail is None and busy:detail=self.word(('等待游戏回应…','Waiting for the game…'))
-        if detail is None and ready:detail=state.get('message')
+        if detail is None and connected:detail=state.get('message')
         if not detail and seated:detail=self.word(('下车后即可刷新物品。','Exit the vehicle to spawn items.'))
-        if not detail and ready:
+        if not detail and connected:
             page=self.tabs.index(self.tabs.select())
-            if page==1:
+            if page==0:
+                if clock_synced:
+                    detail=self.word(('本局时钟已同步；现在修改时间会在下一局生效。',
+                                      'Match clock already synced; changing time now applies next match.'))
+                else:
+                    detail=self.word(('可在大厅先设开局时间，进局后生效；天气可在局内随时切换。',
+                                      'Set match start time in lobby; weather can be changed anytime in-match.'))
+            elif page==1 and ready:
                 spec=WEAPONS[self.gun()]
                 ammo=AMMO_NAMES[spec.ammunition]
                 if self.language.get() and spec.ammunition==30004:ammo='12 gauge'
                 detail=self.word(('{} · 默认弹匣 {} 发','{} · {} rounds per magazine')).format(ammo,spec.capacity)
-            elif page==3:
+            elif page==3 and ready:
                 detail=self.nearby(state,'vehicles',point)
             elif page==4:
                 detail=self.word(('准度越高，平时瞄准的偏差越小。','Higher accuracy reduces normal aiming error.'))

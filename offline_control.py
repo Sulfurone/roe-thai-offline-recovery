@@ -31,6 +31,7 @@ CONTROL_CAPABILITIES = {'weapon':'weapons_enabled','item':'weapons_enabled',
                         'vehicle':'vehicles_enabled','bots':'bots_enabled',
                         'bot_settings':'bots_enabled','time':'clock_enabled'}
 SEATED_CONTROLS = frozenset(('weather','time','bots','bot_settings'))
+PRE_MATCH_CONTROLS = frozenset(('time','bot_settings'))
 
 
 def integer(data, name, minimum, maximum, default=None):
@@ -105,7 +106,7 @@ class ControlHub:
         self.pending = deque()
         self.events = deque(maxlen=20)
         self.state = dict(connected=False, ready=False, seated=False, position=None,
-                          weather_id=None, ground_items=0, vehicles=[],
+                          weather_id=None, hour=None, clock_synced=False, ground_items=0, vehicles=[],
                           weapons_enabled=False, vehicles_enabled=False,bots_enabled=False,clock_enabled=False)
 
     def update(self, **values):
@@ -130,9 +131,12 @@ class ControlHub:
     def enqueue(self, data):
         command = validate_command(data)
         with self.lock:
-            if not self.state['connected'] or not self.state['ready']:
-                raise RuntimeError('等待游戏进入地图后再操作')
             action = command['action']
+            if action in PRE_MATCH_CONTROLS:
+                if not self.state['connected']:
+                    raise RuntimeError('等待游戏连接后再操作')
+            elif not self.state['connected'] or not self.state['ready']:
+                raise RuntimeError('等待游戏进入地图后再操作')
             if action not in SEATED_CONTROLS and self.state['seated']:
                 raise RuntimeError('请先离开载具，再刷新物品')
             capability = CONTROL_CAPABILITIES.get(action)

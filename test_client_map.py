@@ -113,8 +113,35 @@ class ClientMapTests(unittest.TestCase):
         control.placement_map=data
         packets,description=control.execute(dict(action='vehicle',config=101,distance=5))
         self.assertEqual(packets[0][0],0x654b)
-        self.assertIn('路边',description)
-        self.assertFalse(data.is_road(*next(iter(control.vehicles.values())).vehicle_position[:2]))
+        self.assertIn('附近',description)
+        spawned=next(iter(control.vehicles.values())).vehicle_position
+        self.assertAlmostEqual(round(((spawned[0]-15000)**2+(spawned[1]-12000)**2)**.5),500,delta=50)
+        self.assertGreaterEqual(((spawned[0]-10000)**2+(spawned[1]-10000)**2)**.5,1200)
+        self.assertEqual(spawned[2],round(6000*HEIGHT_SCALE)+100)
+
+    def test_manual_vehicle_spawn_respects_distance_collision_and_los(self):
+        field=ClientHeightfield({(0,0):tile(lambda x,y:6000)},side=1)
+        data=ThaiClientMap(field,bytearray(2048*2048*4),[],[])
+        # Block the east side (+x) and keep the west side (-x) clear with line of sight.
+        class StubVisibility:
+            def clear(self, start, end, padding=0):
+                return not (start[0] > 15200 or end[0] > 15200)
+        game=ready_game()
+        game.player_position=(15000,12000,round(6000*HEIGHT_SCALE))
+        control=ControlSession(game,jeep_template(),exit_visibility=StubVisibility())
+        control.placement_map=data
+        packets,description=control.execute(dict(action='vehicle',config=101,distance=6))
+        self.assertEqual(packets[0][0],0x654b)
+        self.assertIn('距角色约 6 米',description)
+        spawned=next(iter(control.vehicles.values())).vehicle_position
+        self.assertLessEqual(spawned[0],15200)
+        self.assertAlmostEqual(((spawned[0]-15000)**2+(spawned[1]-12000)**2)**.5,600,delta=50)
+        # Second spawn near the same player avoids overlapping the first vehicle.
+        control.execute(dict(action='vehicle',config=101,distance=6))
+        cars=list(control.vehicles.values())
+        self.assertEqual(len(cars),2)
+        self.assertGreaterEqual(((cars[0].vehicle_position[0]-cars[1].vehicle_position[0])**2
+                                 +(cars[0].vehicle_position[1]-cars[1].vehicle_position[1])**2)**.5,480)
 
     def test_auto_parking_requires_nearby_housing_and_distance_from_other_cars(self):
         data=ThaiClientMap(SimpleNamespace(width=409600),b'',[(109000,200000,1000,7000)],[])

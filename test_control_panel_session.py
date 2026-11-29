@@ -78,6 +78,16 @@ class ControlPanelSessionTests(unittest.TestCase):
                     _, state = request_http()
                     token = state['token']
                     self.assertEqual(request_http('POST', {'action': 'weather', 'weather_id': 2}, token)[0], 409)
+                    # Pre-match time control is accepted once connected (before entering map).
+                    self.assertEqual(request_http('POST', {'action': 'time', 'hour': 21}, token)[0], 202)
+                    deadline = time.monotonic() + 2
+                    while time.monotonic() < deadline:
+                        _, state = request_http()
+                        if state.get('hour') == 21:
+                            break
+                        time.sleep(.05)
+                    self.assertEqual(state['hour'], 21)
+                    self.assertFalse(state['clock_synced'])
 
                     def send(message, body):
                         packet = struct.pack('>IH', 26 + len(body), message) + bytes(16) + struct.pack('>I', message) + body

@@ -20,9 +20,10 @@ import webbrowser
 from tpdu import FrameReader, FrameWriter, auth_info, decrypt, encrypt, frame
 from thai_profile import save_submission
 from offline_environment import (EnvironmentSchedule, MatchWeather, NATIVE_WEATHER_IDS,
-                                 WeatherSchedule, environment_clock, synchronize_lobby_clock)
+                                 WeatherSchedule, environment_clock, environment_weather,
+                                 synchronize_lobby_clock)
 from offline_gameplay import OfflineGameplay,ACTOR_UID,JEEP_UID,TYPED_ACTOR_UID,TYPED_VEHICLE_UID
-from offline_control import ControlHub, ControlServer
+from offline_control import ControlHub, ControlServer, PRE_MATCH_CONTROLS
 from control_actions import ControlSession
 from ingame_bridge import IngameMailbox, IngameInstallation
 from ingame_overlay import OverlayProcess
@@ -704,6 +705,7 @@ def main():
             resources.callback(mailbox.close)
         number = 0
         bot_settings = None
+        preferred_hour = args.environment_hour
         while time.monotonic() < deadline and not stop_requested.is_set():
             try:
                 connection, _ = listener.accept()
@@ -784,8 +786,8 @@ def main():
                         emit('zone_plan_selected',seed=world_seed,
                              targets=[dict(x=stage.target.x,y=stage.target.y,radius=stage.target.radius)
                                       for stage in match_zones.stages])
-                    environment = (EnvironmentSchedule(args.environment_hour,args.environment_ready_delay)
-                                   if args.environment_hour is not None
+                    environment = (EnvironmentSchedule(preferred_hour,args.environment_ready_delay)
+                                   if preferred_hour is not None
                                    and args.environment_trigger == 'player-ready' else None)
                     weather = (WeatherSchedule(args.environment_weather,
                                                args.environment_weather_transition,
@@ -814,7 +816,8 @@ def main():
                     control_session = ControlSession(gameplay, control_vehicle_body,
                         client_boarding=args.control_client_boarding,
                         exit_visibility=bot_visibility,
-                        clock_enabled=args.world_body_file is None or args.world_time_tail_bytes is not None
+                        clock_enabled=args.world_body_file is None or args.world_time_tail_bytes is not None,
+                        initial_hour=preferred_hour
                         ) if control or args.world_populate else None
                     squad_mode = args.world_bot_squads and (lobby is None or lobby.in_team)
                     auto_fill = lobby is None or lobby.auto_fill
@@ -963,12 +966,25 @@ def main():
                         clock_id,clock_body=packet
                         response=struct.pack('>IHI',1,clock_id,clock_id)+clock_body
                         send(writer,0,body=encrypt(response,key))
-                        if control_session is not None:control_session.hour=environment.hour
+                        if control_session is not None:
+                            control_session.hour=environment.hour
+                            control_session.clock_synced=True
                         emit('environment_clock_sent',message_id=clock_id,
-                             hour=args.environment_hour,trigger='player-ready',
+                             hour=environment.hour,trigger='player-ready',
                              ready_delay=args.environment_ready_delay,
                              position_reports=environment.position_reports,
                              timestamp=struct.unpack_from('>I',clock_body,4)[0])
+                        if (weather is None and match_weather is not None
+                                and (control_session is None or control_session.weather_id is None)):
+                            w_id, w_body = environment_weather(match_weather.current, 0)
+                            w_resp = struct.pack('>IHI', 1, w_id, w_id) + w_body
+                            send(writer, 0, body=encrypt(w_resp, key))
+                            if control_session is not None:
+                                control_session.weather_id = match_weather.current
+                            emit('environment_weather_sent', message_id=w_id,
+                                 weather_id=match_weather.current, transition_seconds=0, mode=0,
+                                 trigger='clock-sync', ready_delay=args.environment_ready_delay,
+                                 position_reports=environment.position_reports)
                     if weather is None:
                         weather_packet=None
                     else:
@@ -984,7 +1000,7 @@ def main():
                              ready_delay=args.environment_weather_ready_delay,
                              position_reports=weather.position_reports)
                 def send_control_commands():
-                    nonlocal bot_settings
+                    nonlocal bot_settings, preferred_hour
                     if control is None:
                         return
                     snapshot = control_session.snapshot()
@@ -995,7 +1011,7 @@ def main():
                     control.update(**snapshot)
                     if mailbox is not None:
                         mailbox.poll(control)
-                    if not snapshot['ready']:
+                    if not snapshot['connected']:
                         if mailbox is not None:
                             mailbox.publish(control.snapshot())
                         return
@@ -1003,6 +1019,10 @@ def main():
                         item = control.take()
                         if item is None:
                             break
+                        if not snapshot['ready'] and item['action'] not in PRE_MATCH_CONTROLS:
+                            control.finish(item['id'], 'failed', '等待游戏进入地图后再操作')
+                            emit('control_command_failed', action=item['action'], reason='等待游戏进入地图后再操作')
+                            continue
                         try:
                             replies, description = control_session.execute(item)
                             for response_id, response_body in replies:
@@ -1011,11 +1031,24 @@ def main():
                             if item['action'] == 'weather' and weather is not None:
                                 weather.sent = True
                             if item['action'] == 'time':
-                                if environment is not None:environment.sent = True
-                                _, clock_body = replies[0]
-                                hour,timestamp=struct.unpack('>II',clock_body)
-                                emit('environment_clock_sent',message_id=0x4816,hour=hour,
-                                     timestamp=timestamp,trigger='control')
+                                preferred_hour = item['hour']
+                                if replies:
+                                    if environment is not None:environment.sent = True
+                                    _, clock_body = replies[0]
+                                    hour,timestamp=struct.unpack('>II',clock_body)
+                                    emit('environment_clock_sent',message_id=0x4816,hour=hour,
+                                         timestamp=timestamp,trigger='control')
+                                    if (weather is None and match_weather is not None
+                                            and control_session.weather_id is None):
+                                        w_id, w_body = environment_weather(match_weather.current, 0)
+                                        w_resp = struct.pack('>IHI', 1, w_id, w_id) + w_body
+                                        send(writer, 0, body=encrypt(w_resp, key))
+                                        control_session.weather_id = match_weather.current
+                                        emit('environment_weather_sent', message_id=w_id,
+                                             weather_id=match_weather.current, transition_seconds=0, mode=0,
+                                             trigger='clock-sync')
+                                elif environment is not None and not environment.sent:
+                                    environment.hour = item['hour']
                             if item['action'] == 'bot_settings':
                                 bot_settings=ai.bullet_damage,ai.accuracy
                             if item['action']=='weather' and match_weather is not None:
@@ -1026,7 +1059,12 @@ def main():
                         except (ValueError, OSError) as error:
                             control.finish(item['id'], 'failed', str(error))
                             emit('control_command_failed', action=item['action'], reason=str(error))
-                    control.update(**control_session.snapshot())
+                    updated = control_session.snapshot()
+                    updated['connected'] = snapshot['connected']
+                    updated['ready'] = bool(snapshot['connected'] and updated['ready']
+                                            and control_ready_after is not None
+                                            and time.monotonic() >= control_ready_after)
+                    control.update(**updated)
                     if mailbox is not None:
                         mailbox.publish(control.snapshot())
                 try:
@@ -1295,6 +1333,7 @@ def main():
                             send(writer, 1, struct.pack('>HH', 0, len(wrapped)) + wrapped)
                             key = new_key
                             state = 'transport_ready'
+                            send_control_commands()
                         elif command == 0 and state == 'transport_ready':
                             plain = decrypt(body, key)
                             if len(plain) < encrypted_length:
@@ -1476,7 +1515,7 @@ def main():
                                     emit('gameplay_state_save_error',error=str(error))
                             if (environment is not None and (lobby is None or loaded_pushes_sent)
                                     and environment.observe(message_id,application[26:])):
-                                emit('environment_clock_armed',hour=args.environment_hour,
+                                emit('environment_clock_armed',hour=environment.hour,
                                      trigger='player-ready',ready_delay=args.environment_ready_delay,
                                      position_reports=environment.position_reports)
                             if (weather is not None and (lobby is None or loaded_pushes_sent)
@@ -1503,16 +1542,18 @@ def main():
                                     load_notice = match_scene_sent and request_body != lobby_load_notice
                             if load_notice:
                                 map_load_count += 1
-                            clock_due = (args.environment_hour is not None
+                            clock_due = (preferred_hour is not None
                                 and args.environment_trigger == 'load' and (
                                     not args.environment_once or map_load_count >= 2))
                             if load_notice and clock_due:
-                                clock_id, clock_body = environment_clock(args.environment_hour)
+                                clock_id, clock_body = environment_clock(preferred_hour)
                                 response = struct.pack('>IHI', 1, clock_id, clock_id) + clock_body
                                 send(writer, 0, body=encrypt(response, key))
-                                if control_session is not None:control_session.hour=args.environment_hour
+                                if control_session is not None:
+                                    control_session.hour=preferred_hour
+                                    control_session.clock_synced=True
                                 emit('environment_clock_sent', message_id=clock_id,
-                                     hour=args.environment_hour,
+                                     hour=preferred_hour,
                                      trigger='load',
                                      load_notification=map_load_count,
                                      timestamp=struct.unpack_from('>I', clock_body, 4)[0])

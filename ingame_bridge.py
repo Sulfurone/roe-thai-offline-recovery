@@ -75,7 +75,7 @@ class IngameMailbox:
         seq, status, message = self.last_result
         message = message.replace('\n', ' ').replace('\r', ' ')[:240]
         body = f'token={self.token}\nready={int(snapshot["ready"])}\nseq={seq}\nstatus={status}\nmessage={message}\n'
-        for field in ('seated','weapons_enabled','vehicles_enabled','clock_enabled'):
+        for field in ('connected','seated','weapons_enabled','vehicles_enabled','clock_enabled','clock_synced'):
             body+=f'{field}={int(snapshot.get(field,False))}\n'
         for field in ('hour','bot_damage','bot_accuracy'):
             value=snapshot.get(field)
