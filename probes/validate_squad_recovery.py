@@ -5,12 +5,13 @@ import sys
 
 from native_codec_probe import NativeCodec, ROOT
 from unicorn import UC_HOOK_CODE
-from unicorn.x86_const import UC_X86_REG_EAX, UC_X86_REG_EDX, UC_X86_REG_EIP, UC_X86_REG_ESP
+from unicorn.x86_const import UC_X86_REG_EAX, UC_X86_REG_ECX, UC_X86_REG_EDX, UC_X86_REG_EIP, UC_X86_REG_ESP
 
 sys.path.insert(0,str(ROOT))
 from offline_lobby import NativeLobby
 from offline_vitals import Vitals
 from offline_match_status import room_kill_broadcast
+from offline_peer_messages import ACTOR_ALIVE, ACTOR_DOWNED, ACTOR_END_RESCUE, ACTOR_RESCUE, actor_status
 
 c=NativeCodec()
 c.uc.mem_map(0,4096)
@@ -74,5 +75,69 @@ for knocked in (False,True):
     assert decoded['code']==0 and decoded['consumed']==decoded['bytes'],decoded
     assert bytes(c.uc.mem_read(c.ROOT_OBJECT+10+0x1a8,1))==bytes([int(knocked)])
 
+peer, vtable, fsm, statuses, entries, requests = range(0x10920000,0x10926000,0x1000)
+peer_uid=0x1000000001100
+
+
+def put(address, value):
+    c.uc.mem_write(address,struct.pack('<I',value))
+
+
+def hook(address, callback):
+    c.uc.hook_add(UC_HOOK_CODE,lambda *_:callback(),begin=address,end=address)
+
+
+def lookup():
+    sp=c.uc.reg_read(UC_X86_REG_ESP)
+    assert struct.unpack('<Q',c.uc.mem_read(sp+4,8))[0]==peer_uid
+    finish(peer)
+
+
+put(peer,vtable)
+put(vtable+4,0xe99730)  # native actor class getter
+put(peer+0x7c8,fsm)
+put(fsm+4,peer)
+put(fsm+0xbc,manager)
+put(fsm+0xc0,1)
+put(fsm+0x38,requests)
+put(fsm+0x3c,requests)
+put(fsm+0x40,requests+0x100)
+put(0x29a0fa0,statuses)
+put(statuses+0xc,entries)
+put(statuses+0x10,entries+4*0x3c)
+for index,status in enumerate((ACTOR_DOWNED,ACTOR_ALIVE,ACTOR_RESCUE,ACTOR_END_RESCUE)):
+    c.uc.mem_write(entries+index*0x3c,struct.pack('<II',status,9))
+hook(0x1130320,lookup)
+hook(0x67b4c0,lambda:finish(1,cleanup=4))
+
+life_states=[]
+def life_transition():
+    sp=c.uc.reg_read(UC_X86_REG_ESP)
+    state,owner=struct.unpack('<II',c.uc.mem_read(sp+4,8))
+    assert owner==fsm+0xbc
+    life_states.append(state)
+    finish(cleanup=8)
+
+
+use_states=[]
+def use_transition():
+    assert c.uc.reg_read(UC_X86_REG_ECX)==fsm
+    assert c.read32(fsm+0x3c)==requests+4
+    use_states.append(c.read32(requests))
+    put(fsm+0x3c,requests)
+    finish()
+
+
+hook(0x13b9cc0,life_transition)
+hook(0x12acfa0,use_transition)
+for status in (ACTOR_DOWNED,ACTOR_ALIVE,ACTOR_RESCUE,ACTOR_END_RESCUE):
+    mid,body=actor_status(peer_uid,status)
+    decoded=c.decode_server(mid,body)
+    assert decoded['code']==0 and decoded['consumed']==decoded['bytes'],decoded
+    c.invoke(0x1279d10,0,[c.ROOT_OBJECT+6])
+assert life_states==[2,0],life_states
+assert use_states==[9],use_states
+
 print(json.dumps(dict(passed=True,health_and_dying_hp=health,membership=membership,knock_flag=True,
-                     scope='Original data consumers; rendered animations and controls await live verification')))
+                     life_states=life_states,rescue_action=use_states[0],
+                     scope='Original status dispatch with synthetic actor and animation interfaces')))

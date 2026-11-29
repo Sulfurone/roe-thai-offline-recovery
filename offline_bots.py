@@ -11,6 +11,7 @@ import time
 
 from offline_gameplay import TYPED_ACTOR_UID
 from offline_lobby import CLOTHES
+from offline_peer_messages import ACTOR_DOWNED, actor_status
 from offline_vitals import Vitals
 POSITION_MARKER = struct.pack('>3i',123456,234567,34567)
 PEER_TICK_MS = 50
@@ -113,7 +114,7 @@ class BotRoster:
         actor=self.actors[uid]
         tick=self.motion_tick(actor['created']) if self.motion_tick is not None else actor['sequence']
         return [(0x565,struct.pack('>B3iBQ',1,*actor['position'],0,uid)),
-                (0xbe7,self.profile_for(uid)),self.vitals[uid].packet(uid),
+                (0xbe7,self.profile_for(uid)),*self.life_packets(uid),
                 peer_motion(uid,actor['position'],tick)]
 
     def move_unseen(self,population,position,rng,now):
@@ -209,10 +210,15 @@ class BotRoster:
             replies.extend(self.announce(uid))
         return replies
 
-    def life_packets(self,uid):
+    def life_packets(self,uid,*,include_downed_status=True):
         from offline_combat import death_packet
         hp=self.vitals[uid]
-        return [hp.packet(uid)]+([death_packet(uid)] if not hp.alive else [])
+        replies=[hp.packet(uid)]
+        if not hp.alive:
+            replies.append(death_packet(uid))
+        elif hp.downed and include_downed_status:
+            replies.append(actor_status(uid,ACTOR_DOWNED))
+        return replies
 
     def damage(self,uid,amount,*,killer=None,weapon=None,headshot=False):
         if killer is not None and self.same_team(uid, killer):return []
@@ -231,7 +237,7 @@ class BotRoster:
         if self.streamed and uid not in self.active:
             parcel=self.death_parcel(uid) if not hp.alive and self.death_parcel is not None else []
             return parcel+notices
-        replies = self.life_packets(uid)
+        replies = self.life_packets(uid,include_downed_status=not was_downed)
         if not hp.alive:
             if self.streamed:self.actors[uid]['retire_at']=time.monotonic()+self.CORPSE_SECONDS
             if self.death_parcel is not None:replies.extend(self.death_parcel(uid))

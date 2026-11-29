@@ -5,6 +5,12 @@ from offline_weapons import WEAPONS,magazine_capacity
 from offline_inventory import Item,supported
 from offline_lobby import CLOTHES
 
+# The Thai client names the downed life state Articulo. NotUseItem ends Rescue.
+ACTOR_ALIVE = 0x0c
+ACTOR_RESCUE = 0x17
+ACTOR_END_RESCUE = 0x1b
+ACTOR_DOWNED = 0x1d
+
 
 def uid(value):
     if type(value) is not int or not 0<value<2**64:raise ValueError('Invalid peer/item UID')
@@ -58,3 +64,9 @@ def peer_glider_open(actor):
     uid(actor)
     payload = struct.pack('<IQI', 7, actor, 0)
     return 0x11ec, struct.pack('>I', len(payload)) + payload
+
+
+def actor_status(actor, status):
+    """0x2B applies a native E_EU_ST value to a player actor."""
+    uid(actor)
+    return 0x2b, struct.pack('>QI', actor, status)

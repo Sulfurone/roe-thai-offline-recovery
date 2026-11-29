@@ -6,6 +6,8 @@ movement, targeting and the wire format use this server's own ROE adapters.
 import math
 import struct
 
+from offline_peer_messages import ACTOR_ALIVE, ACTOR_END_RESCUE, actor_status
+
 
 class BotSquads:
     SIZE = 4
@@ -75,7 +77,9 @@ class BotSquads:
 
     def rescue_target(self, uid):
         if not self.standing(uid):return None
-        assigned = {job[0] for rescuer,job in self.rescues.items() if rescuer != uid}
+        if uid in self.rescues:
+            return self.rescues[uid][0]
+        assigned = {job[0] for job in self.rescues.values()}
         candidates = [member for member in self.members(uid)
                       if self.health(member).downed and member not in assigned]
         return min(candidates,key=lambda member: math.dist(self.position(uid),self.position(member)),default=None)
@@ -144,8 +148,11 @@ class BotSquads:
                    and self.health(target).last_damage_at==hurt_target)
             if valid and now-started<8:continue
             del self.rescues[rescuer]
+            if rescuer!=self.game.actor_uid and self.bots.visible(rescuer) and self.standing(rescuer):
+                replies.append(actor_status(rescuer,ACTOR_END_RESCUE))
             if valid and self.health(target).revive():
                 replies.append(self.health(target).packet(target))
+                replies.append(actor_status(target,ACTOR_ALIVE))
                 actor=self.bots.actors.get(target)
                 if actor:
                     actor.pop('downer',None)

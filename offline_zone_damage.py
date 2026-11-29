@@ -2,6 +2,7 @@
 import math
 import time
 from offline_combat import death_packet
+from offline_peer_messages import ACTOR_DOWNED, actor_status
 
 
 class ZoneDamage:
@@ -46,6 +47,7 @@ class ZoneDamage:
                     g.medicine.pending=None
                 squads=getattr(self.bots,'squads',None)
                 if g.vitals.downed and not was_downed and squads is not None:
+                    replies.append(actor_status(g.actor_uid,ACTOR_DOWNED))
                     replies.extend(squads.knock_notice(g.actor_uid,None,0))
                 if not g.vitals.alive:
                     replies.append(death_packet(g.actor_uid))

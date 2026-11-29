@@ -8,6 +8,7 @@ import math
 import time
 
 from offline_combat import death_packet
+from offline_peer_messages import ACTOR_DOWNED, actor_status
 
 
 class BlastCombat:
@@ -84,6 +85,7 @@ class BlastCombat:
                 replies.append(hp.packet(uid))
                 squads=getattr(self.bots,'squads',None)
                 if hp.downed and not was_downed and squads is not None:
+                    replies.append(actor_status(uid,ACTOR_DOWNED))
                     replies.extend(squads.knock_notice(uid,g.actor_uid,event['template']))
                 if not hp.alive:
                     replies.append(death_packet(uid))

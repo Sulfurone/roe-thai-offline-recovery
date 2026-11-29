@@ -51,6 +51,7 @@ class BotCombat:
     GRAVITY=981.  # local ballistic approximation, centimetres per second squared
     POSITION_WINDOW=.25
     FACING_WINDOW=.75
+    DOWNED_HIT_HEIGHT=95
     REVERSED_ALIGNMENT=-.98
     DAMAGE=200  # Local balance on the 1000-point health scale.
 
@@ -117,13 +118,14 @@ class BotCombat:
         closest=self.SHOTGUN_RANGE if self.is_shotgun(shot) else self.MAX_RANGE
         hit=None
         for uid,actor in self.bots.active_actors():
-            if not self.bots.vitals[uid].alive:continue
+            hp=self.bots.vitals[uid]
+            if not hp.alive:continue
             activation=actor.get('activation',0)
             foot=actor['position']
             feet={foot}
             feet.update(position for at,revision,position in self.recent_positions.get(uid,())
                         if 0<=now-at<=self.POSITION_WINDOW and revision==activation)
-            heights=(30,65,95) if actor.get('crouched') else (45,90,135)
+            heights=(30,50) if hp.downed else (30,65,95) if actor.get('crouched') else (45,90,135)
             for point in feet:
                 for height in heights:
                     center=(point[0]-origin[0],point[1]-origin[1],point[2]+height-origin[2])
@@ -292,10 +294,15 @@ class BotCombat:
             self.last_event=dict(accepted=False,reason='friendly_fire',target_uid=uid,source=source)
             return []
         hp=self.bots.vitals[uid]
+        if hp.downed and (shot.time<hp.downed_at or impact[2]-foot[2]>self.DOWNED_HIT_HEIGHT):
+            reason='shot_before_knock' if shot.time<hp.downed_at else 'downed_hit_position'
+            self.last_event=dict(accepted=False,reason=reason,target_uid=uid,source=source,
+                                 shot_serial=shot.serial,damage_applied=False)
+            return []
         before=hp.down_hp if hp.downed else hp.current
         was_downed=hp.downed
-        headshot=(impact[2]-foot[2]>=105 if self.bots.actors[uid].get('crouched')
-                  else local_region(impact,foot)=='head')
+        headshot=not was_downed and (impact[2]-foot[2]>=105 if self.bots.actors[uid].get('crouched')
+                                    else local_region(impact,foot)=='head')
         damage=before if headshot and shot.weapon//100==101 else self.DAMAGE
         replies=self.bots.damage(uid,damage,killer=self.game.actor_uid,weapon=shot.weapon,headshot=headshot)
         applied=before-(hp.down_hp if was_downed else hp.current)
@@ -303,6 +310,7 @@ class BotCombat:
         feedback_part=1 if headshot else 2 if part==1 else part
         replies.insert(1,hit_feedback(self.game.actor_uid,uid,relative,feedback_part,applied,not hp.alive))
         self.last_event=dict(accepted=True,target_uid=uid,sequence=sequence,source=source,
-            damage_applied=True,damage=applied,current=hp.current,weapon=shot.weapon,shot_serial=shot.serial,
+            damage_applied=bool(applied),damage=applied,current=hp.current,downed=hp.downed,dying_hp=hp.down_hp,
+            weapon=shot.weapon,shot_serial=shot.serial,
             headshot=headshot,distance_m=round(math.dist(shot.origin,impact)/100,2),original_damage_formula=False)
         return replies

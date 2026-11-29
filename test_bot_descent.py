@@ -53,7 +53,7 @@ class BotDescentTests(unittest.TestCase):
         center=SimpleNamespace(x=121000,y=start[1],radius=400)
         bots.zones=SimpleNamespace(migration_target=lambda *_:center)
         self.assertEqual(ai.tick(150),[])
-        self.assertEqual(bots.actors[uid]['position'],(120250,120000,6505))
+        self.assertEqual(bots.actors[uid]['position'],(120000+ai.RUN_SPEED//2,120000,6505))
         for now in (150.5,151,151.5,152):
             self.assertEqual(ai.tick(now),[])
         self.assertFalse(bots.actors[uid].get('zone_running'))

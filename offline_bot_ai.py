@@ -12,7 +12,7 @@ import time
 
 from offline_bots import PEER_TICK_MS,peer_clock,peer_locomotion
 from offline_combat import death_packet,hit_feedback
-from offline_peer_messages import peer_equipment,peer_facing,peer_fire
+from offline_peer_messages import ACTOR_DOWNED, ACTOR_RESCUE, actor_status, peer_equipment, peer_facing, peer_fire
 from offline_armour import absorb_bullet,local_region
 from offline_bot_driving import BotDriving
 from offline_bot_inventory import BotInventory
@@ -27,6 +27,8 @@ from offline_weapons import WEAPONS, magazine_capacity
 BOT_COMBAT_RESERVE=120
 SMOKE_GRENADE = 50002
 SMOKE_RADIUS = 600
+SMOKE_COVER_OFFSET = 380
+SMOKE_FLIGHT_SECONDS = .9
 
 
 @dataclass(frozen=True)
@@ -132,7 +134,7 @@ class BotAI:
     DETECT_DISTANCE=9000
     FIRE_DISTANCE=8000
     WALK_SPEED=220
-    RUN_SPEED=500
+    RUN_SPEED=720  # Original standing sprint speed from the client's movement reports.
     RUN_DISTANCE=600
     ARRIVAL_DISTANCE=100
     PATROL_RADIUS=1200
@@ -206,11 +208,13 @@ class BotAI:
         return []
 
     def stop(self,brain):
-        replies=self.stop_walking(brain.uid)
-        if brain.firing is None:return replies
+        return self.stop_walking(brain.uid)+self.stop_firing(brain)
+
+    def stop_firing(self,brain):
+        if brain.firing is None:return []
         origin,aim=brain.firing
         brain.firing=None
-        return replies+[peer_fire(brain.uid,origin,aim,True)]
+        return [peer_fire(brain.uid,origin,aim,True)]
 
     def set_mode(self,mode):
         if mode not in self.MODES:raise ValueError('Unknown bot mode')
@@ -303,7 +307,7 @@ class BotAI:
             end=(point[0]+step*math.cos(angle+adjustment),point[1]+step*math.sin(angle+adjustment),point[2])
             accepted=self.visibility.walk(point,end)
             if accepted is None or accepted==point:continue
-            replies=door_replies+(self.stop_walking(uid) if actor.get('crouched') else [])
+            replies=self.stop_firing(brain)+door_replies+(self.stop_walking(uid) if actor.get('crouched') else [])
             tick=self.motion_tick(self.previous_tick)
             first=actor.get('motion_end',tick) if actor.get('walking') else tick
             last=max(first+1,tick+1)
@@ -425,6 +429,8 @@ class BotAI:
         if not g.vitals.current:
             g.medicine.pending=None
         if g.vitals.downed and not was_downed and self.squads:
+            self.squads.report(g.actor_uid,uid,self.squads.position(uid),g.vitals.last_damage_at)
+            replies.append(actor_status(g.actor_uid,ACTOR_DOWNED))
             replies.extend(self.squads.knock_notice(g.actor_uid,uid,WEAPON_TEMPLATE))
         if not g.vitals.alive:
             replies.append(death_packet(g.actor_uid))
@@ -715,6 +721,32 @@ class BotAI:
                 replies.extend(packet for packet in packets if packet[0] not in (0x25,0x30))
         return replies
 
+    def smoke_cover(self, rescuer, target, now):
+        origin = self.squads.position(rescuer)
+        point = self.squads.position(target)
+        downer = self.bots.actors.get(target, {}).get('downer')
+        if downer and downer[0] in self.squads.teams:
+            threat = self.squads.position(downer[0])
+        else:
+            contact = self.squads.contact(rescuer, now)
+            threat = contact[2] if contact else point
+        dx,dy = threat[0]-point[0], threat[1]-point[1]
+        if math.hypot(dx,dy)<50:
+            dx,dy = point[0]-origin[0], point[1]-origin[1]
+        heading = math.atan2(dy,dx)
+        release = (*origin[:2], origin[2]+135)
+        for turn in (0, math.pi/4, -math.pi/4, math.pi/2, -math.pi/2):
+            x = round(point[0]+SMOKE_COVER_OFFSET*math.cos(heading+turn))
+            y = round(point[1]+SMOKE_COVER_OFFSET*math.sin(heading+turn))
+            floor = self.population.terrain.height_at(x,y)
+            if floor is None or not math.isfinite(floor) or abs(floor-point[2])>180:
+                continue
+            if math.hypot(x-origin[0], y-origin[1])<150:
+                continue
+            if self.visibility.clear(release,(x,y,floor+100)):
+                return x,y,round(floor)+5
+        return None
+
     def rescue_teammate(self, brain, now, dt):
         if self.squads is None or self.mode!='combat':return None
         target=self.squads.rescue_target(brain.uid)
@@ -722,38 +754,46 @@ class BotAI:
         brain.heal_at=0
         brain.opponent=None
         brain.target=None
-        replies=self.stop(brain)
+        replies=self.stop_firing(brain)
         smoke = self.rescue_smokes.get(target)
         knocked_at = self.squads.health(target).downed_at
         origin = self.bots.actors[brain.uid]['position']
         landing = self.squads.position(target)
         if (brain.kit is not None and brain.uid not in self.squads.rescues
                 and (smoke is None or smoke.knocked_at != knocked_at)
-                and math.dist(origin, landing) <= 1400
-                and self.visibility.clear((*origin[:2], origin[2] + 135), (*landing[:2], landing[2] + 120))):
+                and math.dist(origin, landing) <= 1400):
             items = brain.kit.inventory.items
             key = next((key for key, item in items.items() if item.template == SMOKE_GRENADE and item.count), None)
-            if key is not None:
+            position = self.smoke_cover(brain.uid,target,now) if key is not None else None
+            if position is not None:
                 item = items[key]
                 if item.count == 1:
                     del items[key]
                 else:
                     items[key] = replace(item, count=item.count - 1)
-                position = tuple(map(round, landing))
-                smoke = RescueSmoke(knocked_at, now + .8, now + 15, position, brain.uid, self.smoke_serial)
+                smoke = RescueSmoke(knocked_at, now + SMOKE_FLIGHT_SECONDS, now + 15,
+                                    position, brain.uid, self.smoke_serial)
                 self.smoke_serial = (self.smoke_serial + 1) & 0xffffffff
                 self.rescue_smokes[target] = smoke
                 release = (*origin[:2], origin[2] + 135)
-                direction = (landing[0] - origin[0], landing[1] - origin[1], 240)
-                speed = max(450, round(math.hypot(*direction) / .8))
+                rise = position[2]-release[2] + .5 * 981 * SMOKE_FLIGHT_SECONDS**2
+                direction = (position[0]-release[0], position[1]-release[1], round(rise))
+                speed = round(math.hypot(*direction) / SMOKE_FLIGHT_SECONDS)
+                replies.extend(self.face_target(brain, position, now))
                 replies.append((0x1006, struct.pack('>IIQ3iB3iBI', SMOKE_GRENADE, smoke.serial, brain.uid,
                                                     *map(round, release), 0, *map(round, direction), 0, speed)))
                 self.events.append(dict(action='bot_rescue_smoke',uid=brain.uid,target_uid=target,position=position))
+                brain.phase='rescue_squad'
+                return replies
         if smoke is not None and smoke.knocked_at == knocked_at and not smoke.detonated:
             brain.phase = 'rescue_squad'
             replies.extend(self.walk_towards(brain.uid, landing, dt, speed=self.RUN_SPEED, arrival=180))
             return replies
+        was_rescuing=brain.uid in self.squads.rescues
         if self.squads.start_rescue(brain.uid,target,now):
+            if not was_rescuing:
+                replies.extend(self.face_target(brain, landing, now))
+                replies.append(actor_status(brain.uid,ACTOR_RESCUE))
             brain.phase='reviving'
         else:
             brain.phase='rescue_squad'
@@ -1016,7 +1056,9 @@ class BotAI:
             if brain.kit is not None and not brain.reload_at and brain.firing is None and brain.kit.select(brain,distance):
                 replies.append(self.equipment(uid))
                 self.events.append(dict(action='bot_switched_weapon',uid=uid,weapon=brain.weapon))
-            if distance>self.FIRE_DISTANCE:
+            is_player = brain.opponent == g.actor_uid
+            fire_distance = self.FIRE_DISTANCE if is_player else self.RIVAL_DISTANCE
+            if distance>fire_distance:
                 brain.phase='chase'
                 brain.target=None
                 replies.extend(self.walk_towards(uid,brain.last_known,dt,speed=self.RUN_SPEED))
@@ -1048,8 +1090,6 @@ class BotAI:
                 replies.extend(self.face_target(brain,brain.target,now))
                 continue
             aim=brain.target
-            is_player = brain.opponent == g.actor_uid
-            fire_distance = self.FIRE_DISTANCE if is_player else self.RIVAL_DISTANCE
             if (aim is None or math.dist(origin,aim)<1 or distance>fire_distance
                     or not self.sight_clear(origin,aim,solid=True)):
                 brain.phase='search'

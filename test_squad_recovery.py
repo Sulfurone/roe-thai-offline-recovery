@@ -1,9 +1,12 @@
+import math
 import struct
 import unittest
 from unittest.mock import patch
 
+from offline_combat import BotCombat, Shot
 from offline_inventory import OfflineInventory
 from offline_match_status import survivor_count
+from offline_peer_messages import ACTOR_ALIVE, ACTOR_DOWNED, ACTOR_END_RESCUE, ACTOR_RESCUE, actor_status
 from test_bot_squads import setup
 
 
@@ -21,7 +24,9 @@ class SquadRecoveryTests(unittest.TestCase):
         self.assertTrue(squads.alive(uid))
         self.assertEqual(survivor_count(game,bots),8)
         self.assertNotIn(0x533,[mid for mid,_ in packets])
-        self.assertFalse(any(mid==0x25 and body[23]==3 for mid,body in packets))
+        self.assertIn(actor_status(uid,ACTOR_DOWNED),packets)
+        profile_request=struct.pack('>IIQ',2,1,uid)
+        self.assertIn(actor_status(uid,ACTOR_DOWNED),bots.handle(0xbe6,profile_request))
         notice=next(body for mid,body in packets if mid==0x480)
         self.assertEqual(notice[-5],1)
         hp_body=bots.vitals[uid].packet(uid)[1]
@@ -31,6 +36,32 @@ class SquadRecoveryTests(unittest.TestCase):
         self.assertEqual([mid for mid,_ in packets].count(0x533),1)
         self.assertFalse(squads.alive(uid))
         self.assertEqual(bots.damage(uid,1000),[])
+
+    def test_standing_burst_knocks_once_and_only_a_new_low_shot_can_finish(self):
+        game,bots,_,_,_=setup()
+        target=bots.FIRST_UID+3
+        foot=bots.actors[target]['position']
+        combat=BotCombat(game,bots)
+        bots.vitals[target].current=200
+
+        def hit(fired_at, height, serial):
+            impact=(*foot[:2],foot[2]+height)
+            shot=Shot(fired_at,game.player_position,impact,10201,serial)
+            combat.shots.append(shot)
+            return combat.apply_hit(shot,target,foot,impact,2,source='test')
+
+        with patch('offline_vitals.time.monotonic',return_value=100):
+            first=hit(99.9,130,1)
+            self.assertIn(actor_status(target,ACTOR_DOWNED),first)
+            self.assertTrue(combat.last_event['downed'])
+            self.assertEqual(hit(99.95,50,2),[])
+        with patch('offline_vitals.time.monotonic',return_value=101):
+            self.assertEqual(hit(100.8,130,3),[])
+            self.assertEqual(bots.vitals[target].down_hp,1000)
+            for serial in range(4,9):
+                packets=hit(100.95,50,serial)
+                self.assertEqual(any(mid==0x533 for mid,_ in packets),serial==8)
+                self.assertNotIn(actor_status(target,ACTOR_DOWNED),packets)
 
     def test_ai_moves_to_downed_teammate_then_completes_eight_second_rescue(self):
         game,bots,squads,ai,_=setup()
@@ -47,13 +78,16 @@ class SquadRecoveryTests(unittest.TestCase):
         bots.actors[rescuer]['position']=(point[0]+100,point[1],point[2])
         packets=ai.rescue_teammate(brain,101,.5)
         self.assertEqual(brain.phase,'reviving')
-        self.assertFalse(any(mid==0x25 and body[23]==2 for mid,body in packets))
+        self.assertIn(actor_status(rescuer,ACTOR_RESCUE),packets)
+        self.assertNotIn(actor_status(rescuer,ACTOR_RESCUE),ai.rescue_teammate(brain,102,.5))
         squads.recovery_tick(108.9)
         self.assertTrue(bots.vitals[uid].downed)
         packets=squads.recovery_tick(109)
         self.assertEqual(bots.vitals[uid].current,300)
         self.assertFalse(bots.vitals[uid].downed)
         self.assertNotIn(0x533,[mid for mid,_ in packets])
+        self.assertIn(actor_status(rescuer,ACTOR_END_RESCUE),packets)
+        self.assertIn(actor_status(uid,ACTOR_ALIVE),packets)
 
     def test_ai_throws_one_smoke_before_reviving_and_smoke_blocks_sight(self):
         game, bots, squads, ai, _ = setup()
@@ -70,12 +104,16 @@ class SquadRecoveryTests(unittest.TestCase):
         release = next(body for mid, body in ai.tick(100) if mid == 0x1006)
         template, serial, owner = struct.unpack_from('>IIQ', release)
         self.assertEqual((template, owner), (50002, rescuer))
+        launch = struct.unpack_from('>3i', release, 16)
+        self.assertEqual(launch,(120150,121000,6640))
         self.assertEqual(remaining(), before - 1)
         self.assertNotIn(rescuer, squads.rescues)
         self.assertFalse(any(mid in (0x1006, 0x1009) for mid, _ in ai.tick(100.5)))
         burst = next(body for mid, body in ai.tick(101) if mid == 0x1009)
-        self.assertEqual(struct.unpack('>II3iBQI', burst),
-                         (50002, serial, *bots.actors[target]['position'], 0, rescuer, 0))
+        self.assertEqual(struct.unpack('>II3iBQI', burst),(50002,serial,120380,121000,6505,0,rescuer,0))
+        smoke_point=struct.unpack_from('>3i',burst,8)
+        self.assertGreater(math.dist(smoke_point[:2],bots.actors[target]['position'][:2]),300)
+        self.assertGreater(math.dist(smoke_point[:2],launch[:2]),150)
         self.assertFalse(ai.sight_clear((119000, 121000, 6650), (121000, 121000, 6650)))
         self.assertTrue(ai.sight_clear((119000, 122000, 6650), (121000, 122000, 6650)))
         self.assertIn(rescuer, squads.rescues)

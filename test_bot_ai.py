@@ -216,5 +216,21 @@ class BotAITests(unittest.TestCase):
         self.assertEqual(stopped[0][1][41],0)
         self.assertEqual(bots.actors[uid]['position'],before)
 
+    def test_running_keeps_the_weapon_equipped_and_ends_an_active_burst(self):
+        game,bots,ai,uid=setup()
+        ai.tick(100)
+        brain=ai.brains[uid]
+        point=bots.actors[uid]['position']
+        ahead=(point[0]+1500,point[1],point[2])
+        brain.firing=(point,ahead)
+        previous_weapon=brain.weapon_uid
+        replies=ai.walk_towards(uid,ahead,.2,speed=ai.RUN_SPEED)
+        self.assertEqual([mid for mid,_ in replies],[0x11d4,0x25])
+        self.assertEqual(replies[0][1][-1],1)
+        self.assertEqual(replies[1][1][41],0x21)
+        self.assertEqual(struct.unpack_from('>H',replies[1][1],8)[0],720)
+        self.assertTrue(brain.equipped)
+        self.assertEqual(brain.weapon_uid,previous_weapon)
+
 
 if __name__=='__main__':unittest.main()
