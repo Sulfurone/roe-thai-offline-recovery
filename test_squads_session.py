@@ -13,7 +13,9 @@ import unittest
 from unittest.mock import patch
 
 import local_server
+from offline_bot_squads import BotSquads
 from offline_bots import BotRoster, POSITION_MARKER
+from offline_peer_messages import ACTOR_ALIVE, ACTOR_END_RESCUE, actor_status
 from test_control_panel import jeep_template
 from test_native_lobby import team_template
 from tpdu import decrypt,encrypt,frame,read_frame
@@ -23,12 +25,15 @@ class SquadSessionTests(unittest.TestCase):
     def test_squad_startup_and_teammate_hp_use_the_real_encrypted_stream(self):
         self.check_team_startup(native_lobby=False, auto_fill=True)
 
+    def test_player_rescue_restores_teammate_and_releases_local_actor_over_encrypted_stream(self):
+        self.check_team_startup(native_lobby=False,auto_fill=True,rescue=True)
+
     def test_native_team_fill_controls_the_number_of_teammates(self):
         for auto_fill in (True, False):
             with self.subTest(auto_fill=auto_fill):
                 self.check_team_startup(native_lobby=True, auto_fill=auto_fill)
 
-    def check_team_startup(self, *, native_lobby, auto_fill):
+    def check_team_startup(self, *, native_lobby, auto_fill, rescue=False):
         size = 4 if auto_fill else 1
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary)
@@ -61,11 +66,25 @@ class SquadSessionTests(unittest.TestCase):
                 argv.extend(['--native-lobby', '--team-body-file', str(team),
                              '--push-after-team', f'0x0dcf:{ready}'])
             output=io.StringIO();errors=queue.Queue()
+            handle=BotSquads.handle
+            prepared=[]
+            def prepare_rescue(squads,message,body,now):
+                if message==0xd64 and not prepared:
+                    uid=BotRoster.FIRST_UID
+                    point=squads.position(uid)
+                    squads.game.accept_self_position(point,now)
+                    squads.bots.damage(uid,1000)
+                    prepared.append(squads)
+                if message==0xd64:
+                    squads.game.accept_self_position(squads.position(BotRoster.FIRST_UID),now)
+                return handle(squads,message,body,now)
             def serve():
                 try:local_server.main()
                 except BaseException as error:errors.put(error)
             with patch.object(local_server,'__file__',str(root/'recovery/local_server.py')), \
                     patch('sys.argv',argv),contextlib.redirect_stdout(output), \
+                    (patch.object(BotSquads,'handle',prepare_rescue) if rescue else contextlib.nullcontext()), \
+                    (patch.object(BotSquads,'RESCUE_SECONDS',1) if rescue else contextlib.nullcontext()), \
                     patch.object(local_server,'OverlayProcess',return_value=contextlib.nullcontext()):
                 worker=threading.Thread(target=serve,daemon=True);worker.start()
                 client=None;deadline=time.monotonic()+3
@@ -121,19 +140,38 @@ class SquadSessionTests(unittest.TestCase):
                         self.assertEqual(len(set(members)),size)
                         self.assertEqual(struct.unpack_from('>Q',snapshot,len(snapshot)-8)[0],1)
                         target=struct.pack('>Q',BotRoster.FIRST_UID)
-                        for mid,response_id,expected in ((0xd64,0xd65,struct.pack('>II',8,1)),
-                                                         (0xd66,0xd67,target)):
-                            send(mid,target)
-                            deadline=time.monotonic()+3
-                            response=None
+                        send(0xd64,target)
+                        deadline=time.monotonic()+3
+                        response=None
+                        while time.monotonic()<deadline:
+                            message,body=receive()
+                            if message==0xd65:
+                                response=body
+                                break
+                        if rescue:
+                            self.assertEqual(response,struct.pack('>II',1,0))
+                            time.sleep(.55)
+                            send(0xd64,target)  # Fresh feet, with the original timer preserved.
+                            revived=[]
+                            while time.monotonic()<deadline:
+                                packet=receive()
+                                revived.append(packet)
+                                if packet==(0xd67,target):
+                                    break
+                            self.assertIn(actor_status(BotRoster.FIRST_UID,ACTOR_ALIVE),revived)
+                            self.assertIn(actor_status(members[0],ACTOR_END_RESCUE),revived)
+                            self.assertIn((0xd67,target),revived)
+                            self.assertEqual(prepared[0].health(BotRoster.FIRST_UID).current,300)
+                        else:
+                            self.assertEqual(response,struct.pack('>II',8,1))
+                            send(0xd66,target)
+                            send(0xd66,bytes(8))
+                            send(0xd64,target)  # Drain through a known response.
                             while time.monotonic()<deadline:
                                 message,body=receive()
-                                if message==response_id:
-                                    response=body
+                                self.assertNotEqual(message,0xd67)
+                                if message==0xd65:
                                     break
-                            # A healthy teammate cannot be revived. Both
-                            # original request IDs must reach the squad adapter.
-                            self.assertEqual(response,expected)
                         client.sendall(frame(13))
                 finally:worker.join(4)
                 self.assertFalse(worker.is_alive())

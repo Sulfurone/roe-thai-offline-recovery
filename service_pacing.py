@@ -10,7 +10,7 @@ import time
 
 class ServiceCadence:
     INTERVALS = dict(position=.05, control=.1, population=.2, landing_loot=.2, world_send=.04, ai=.05, combat=.025,
-                     zones=.1, capture_flush=1., statistics=5.)
+                     zones=.1, recovery=.05, capture_flush=1., statistics=5.)
 
     def __init__(self):
         self.next = {name: 0. for name in self.INTERVALS}

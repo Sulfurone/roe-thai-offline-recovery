@@ -77,6 +77,7 @@ for knocked in (False,True):
 
 peer, vtable, fsm, statuses, entries, requests = range(0x10920000,0x10926000,0x1000)
 peer_uid=0x1000000001100
+status_uid=peer_uid
 
 
 def put(address, value):
@@ -89,7 +90,7 @@ def hook(address, callback):
 
 def lookup():
     sp=c.uc.reg_read(UC_X86_REG_ESP)
-    assert struct.unpack('<Q',c.uc.mem_read(sp+4,8))[0]==peer_uid
+    assert struct.unpack('<Q',c.uc.mem_read(sp+4,8))[0]==status_uid
     finish(peer)
 
 
@@ -138,6 +139,28 @@ for status in (ACTOR_DOWNED,ACTOR_ALIVE,ACTOR_RESCUE,ACTOR_END_RESCUE):
 assert life_states==[2,0],life_states
 assert use_states==[9],use_states
 
+status_uid=0x1000000000100
+use, use_table=0x10926000,0x10927000
+put(fsm+8,use)
+put(use,use_table)
+put(use_table+0x10,0xbae420)
+c.uc.mem_write(peer+0x2f8,b'\1')
+c.uc.mem_write(0x2952df5,b'\0')
+hook(0xbae420,lambda:finish(9))
+local_exit=[]
+
+def stop_local_rescue():
+    sp=c.uc.reg_read(UC_X86_REG_ESP)
+    local_exit.append((c.uc.reg_read(UC_X86_REG_ECX),c.read32(sp+4)))
+    finish(cleanup=4)
+
+hook(0xe50b60,stop_local_rescue)
+mid,body=actor_status(status_uid,ACTOR_END_RESCUE)
+decoded=c.decode_server(mid,body)
+assert decoded['code']==0 and decoded['consumed']==decoded['bytes'],decoded
+c.invoke(0x1279d10,0,[c.ROOT_OBJECT+6])
+assert local_exit==[(peer,0)],local_exit
+
 print(json.dumps(dict(passed=True,health_and_dying_hp=health,membership=membership,knock_flag=True,
-                     life_states=life_states,rescue_action=use_states[0],
+                     life_states=life_states,rescue_action=use_states[0],local_rescue_exit=True,
                      scope='Original status dispatch with synthetic actor and animation interfaces')))

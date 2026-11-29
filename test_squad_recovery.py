@@ -130,15 +130,41 @@ class SquadRecoveryTests(unittest.TestCase):
         game.accept_self_position(game.player_position,101)
         request=struct.pack('>Q',uid)
         self.assertEqual(squads.handle(0xd64,request,101),[(0xd65,struct.pack('>II',8,0))])
-        squads.handle(0xd66,request,102)
+        stopped=[actor_status(game.actor_uid,ACTOR_END_RESCUE),(0xd67,request)]
+        self.assertEqual(squads.handle(0xd66,request,102),stopped)
+        self.assertEqual(squads.handle(0xd66,request,102.01),[])
+        self.assertEqual(squads.handle(0xd66,bytes(8),102.02),[])
         self.assertFalse(squads.rescues)
         self.assertTrue(squads.start_rescue(game.actor_uid,uid,101))
         with patch('offline_vitals.time.monotonic',return_value=102):
             game.vitals.damage(40)
-        squads.recovery_tick(102)
+        self.assertEqual(squads.recovery_tick(102)[-2:],stopped)
+        self.assertEqual(squads.recovery_events[-1]['result'],'damage')
         self.assertFalse(squads.rescues)
-        game.player_position=(0,0,6505)
+        game.accept_self_position((0,0,6505),102)
         self.assertFalse(squads.start_rescue(game.actor_uid,uid,102))
+
+    def test_player_revives_teammate_and_leaves_rescue_animation(self):
+        game,bots,squads,_,_=setup()
+        uid=bots.FIRST_UID
+        self.knock(bots,uid)
+        point=bots.actors[uid]['position']
+        request=struct.pack('>Q',uid)
+        game.accept_self_position(point,101)
+        game.player_position=(0,0,6505)  # Delayed trajectory must not override the fresh feet.
+        self.assertEqual(squads.handle(0xd64,request,101),[(0xd65,struct.pack('>II',8,0))])
+        self.assertEqual(squads.handle(0xd64,request,101.1),[])
+        game.accept_self_position(point,108.9)
+        self.assertNotIn(actor_status(uid,ACTOR_ALIVE),squads.recovery_tick(108.9))
+        # The client may send its stop notification at the exact deadline,
+        # before the next scheduled recovery tick.
+        packets=squads.handle(0xd66,request,109)
+        self.assertIn(bots.vitals[uid].packet(uid),packets)
+        self.assertIn(actor_status(uid,ACTOR_ALIVE),packets)
+        self.assertEqual(packets[-2:],[actor_status(game.actor_uid,ACTOR_END_RESCUE),(0xd67,request)])
+        self.assertEqual(bots.vitals[uid].current,300)
+        self.assertEqual(squads.recovery_events[-1]['result'],'revived')
+        self.assertEqual(squads.handle(0xd66,bytes(8),109.1),[])
 
     def test_player_can_be_knocked_and_helped_by_an_ai(self):
         game,bots,squads,_,_=setup()

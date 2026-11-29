@@ -12,6 +12,7 @@ from offline_peer_messages import ACTOR_ALIVE, ACTOR_END_RESCUE, actor_status
 class BotSquads:
     SIZE = 4
     CONTACT_SECONDS = 8.
+    RESCUE_SECONDS = 8
 
     def __init__(self, game, bots, *, size=4, auto_fill=True):
         if size not in (2,4):raise ValueError('Unsupported squad size')
@@ -26,6 +27,8 @@ class BotSquads:
         self.contacts = {}
         self.next_snapshot = 0.
         self.rescues = {}
+        self.external_recovery = False
+        self.recovery_events = []
         self.bleed_next = {}
         self.visibility = None
         self.player_name = b'Player\0'
@@ -91,7 +94,9 @@ class BotSquads:
             return False
         actor=self.bots.actors.get(rescuer)
         if actor and actor.get('airborne'):return False
-        start,end=self.position(rescuer),self.position(target)
+        start=self.game.self_position if rescuer==self.game.actor_uid else self.position(rescuer)
+        end=(self.game.self_position if target==self.game.actor_uid and self.game.has_fresh_self_position(now)
+             else self.position(target))
         if math.dist(start,end)>250:return False
         if self.visibility and not self.visibility.clear((*start[:2],start[2]+90),(*end[:2],end[2]+40)):
             return False
@@ -112,17 +117,40 @@ class BotSquads:
         target=struct.unpack_from('>Q',body)[0]
         own=self.game.actor_uid
         if message==0xd66:
-            if own in self.rescues and self.rescues[own][0]==target:
-                del self.rescues[own]
-            return [(0xd67,struct.pack('>Q',target))]
+            job=self.rescues.get(own)
+            if not target or job is None or job[0]!=target:
+                # The client can send UID zero after clearing its target.
+                # A reply to that follow-up can restart the cancel sequence.
+                return []
+            if now-job[1]>=self.RESCUE_SECONDS:
+                return self.recovery_tick(now)
+            del self.rescues[own]
+            return self.rescue_finished(own,target)
+        previous=self.rescues.get(own)
         accepted=self.start_rescue(own,target,now)
         # D65 -> 1285690 -> EVENT_SET_REVIVING_TOTAL_TIME.
-        return [(0xd65,struct.pack('>II',8,0 if accepted else 1))]
+        if not accepted:
+            return [(0xd65,struct.pack('>II',self.RESCUE_SECONDS,1))]
+        if previous is not None:
+            return []
+        return [(0xd65,struct.pack('>II',self.RESCUE_SECONDS,0))]
+
+    def rescue_finished(self,rescuer,target):
+        # D67 carries the target. The rescuer also needs the native
+        # NotUseItem transition to leave the active rescue state.
+        own=rescuer==self.game.actor_uid
+        replies=[]
+        if own or self.bots.visible(rescuer) and self.standing(rescuer):
+            replies.append(actor_status(rescuer,ACTOR_END_RESCUE))
+        if own:
+            replies.append((0xd67,struct.pack('>Q',target)))
+        return replies
 
     def recovery_tick(self, now):
         from offline_combat import death_packet
         from offline_bots import peer_locomotion
         replies=[]
+        self.recovery_events=[]
         for uid in self.teams:
             hp=self.health(uid)
             if not hp.downed:
@@ -143,13 +171,11 @@ class BotSquads:
                 replies.extend(self.bots.damage(uid,amount))
         for rescuer,job in list(self.rescues.items()):
             target,started,hurt_rescuer,hurt_target=job
-            valid=(self.can_rescue(rescuer,target,now)
-                   and self.health(rescuer).last_damage_at==hurt_rescuer
-                   and self.health(target).last_damage_at==hurt_target)
-            if valid and now-started<8:continue
+            damaged=(self.health(rescuer).last_damage_at!=hurt_rescuer
+                     or self.health(target).last_damage_at!=hurt_target)
+            valid=not damaged and self.can_rescue(rescuer,target,now)
+            if valid and now-started<self.RESCUE_SECONDS:continue
             del self.rescues[rescuer]
-            if rescuer!=self.game.actor_uid and self.bots.visible(rescuer) and self.standing(rescuer):
-                replies.append(actor_status(rescuer,ACTOR_END_RESCUE))
             if valid and self.health(target).revive():
                 replies.append(self.health(target).packet(target))
                 replies.append(actor_status(target,ACTOR_ALIVE))
@@ -160,8 +186,11 @@ class BotSquads:
                     tick=self.bots.motion_tick(now) if self.bots.motion_tick else actor['sequence']
                     replies.append(peer_locomotion(target,actor['position'],actor['position'],
                         actor['sequence'],0,0,tick,tick+1,action=1))
-            if rescuer==self.game.actor_uid:
-                replies.append((0xd67,struct.pack('>Q',target)))
+                reason='revived'
+            else:
+                reason='damage' if damaged else 'out_of_range_or_unavailable'
+            self.recovery_events.append(dict(rescuer=rescuer,target=target,result=reason))
+            replies.extend(self.rescue_finished(rescuer,target))
         return replies
 
     def follow_destination(self, uid, now):
@@ -227,7 +256,7 @@ class BotSquads:
         return 0x0d70, body + struct.pack('>Q', 1)
 
     def tick(self, now):
-        replies=self.recovery_tick(now)
+        replies=[] if self.external_recovery else self.recovery_tick(now)
         if not self.game.actor_ready or now < self.next_snapshot:
             return replies
         # 1.2 did not send D70 during the opening flight. Once the native

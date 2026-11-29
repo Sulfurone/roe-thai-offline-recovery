@@ -823,6 +823,7 @@ def main():
                     if squad_mode:
                         from offline_bot_squads import BotSquads
                         squads=BotSquads(gameplay,bots,auto_fill=auto_fill)
+                        squads.external_recovery=True
                         if native_result_name is not None:squads.player_name=native_result_name
                         elif team_body is not None:
                             length=struct.unpack_from('>I',team_body,40)[0]
@@ -1114,6 +1115,11 @@ def main():
                             send_application_batch(writer,combat.tick(),key)
                             for event in combat.tick_events:
                                 emit('bot_combat',**event)
+                        if (bots is not None and bots.squads is not None and state=='transport_ready'
+                                and loaded_pushes_sent and cadence.due('recovery')):
+                            send_application_batch(writer,bots.squads.recovery_tick(time.monotonic()),key)
+                            for event in bots.squads.recovery_events:
+                                emit('squad_recovery',**event)
                         if (ai is not None and state=='transport_ready' and loaded_pushes_sent and world_turn
                                 and not sent_landing_loot
                                 and not writer.pending
