@@ -262,7 +262,8 @@ class MatchControls:
             phases={'loot':('搜补物资','Looting'),'heal':('使用药品','Healing'),
                     'seek_cover':('寻找掩体','Seeking cover'),
                     'follow_squad':('跟随队伍','Following squad'),
-                    'squad_search':('配合队友搜索','Squad search')}
+                    'squad_search':('配合队友搜索','Squad search'),
+                    'zone_hold':('安全区内等待队伍','Waiting for squad in safe zone')}
             phase=phases.get(nearest.get('phase'))
             if phase is not None:detail+=' · '+self.word(phase)
         return detail

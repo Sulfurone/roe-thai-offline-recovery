@@ -180,7 +180,7 @@ class NativeLobby:
         state = json.loads(self.state_file.read_text(encoding='utf8'))
         if not isinstance(state, dict) or set(state) != {'version', 'mode', 'items'} or state['version'] != 1:
             raise ValueError('Unknown native lobby profile; preserved without rewriting')
-        if type(state['mode']) is not int or state['mode'] not in (1, 2):
+        if type(state['mode']) is not int or state['mode'] not in (0, 1, 2):
             raise ValueError('Invalid saved lobby mode')
         if not isinstance(state['items'], list) or len(state['items']) > 1024:
             raise ValueError('Invalid saved wardrobe size')
@@ -250,7 +250,7 @@ class NativeLobby:
             return replies
         if message in (0x701d, 0x702b) and len(body) == 4:
             mode = struct.unpack('>I', body)[0]
-            if mode not in (1, 2):
+            if self.start_requested or mode not in (0, 1, 2):
                 return [(0x702c, struct.pack('>II', 1, self.mode))]
             self.mode, self.in_team = mode, True
             self.save()

@@ -46,7 +46,7 @@ class BotInsertion:
         self.unplanned = deque((index, 0) for index in range(self.bots.count))
         self.squads = self.bots.squads
         if self.squads:
-            self.unplanned = deque((index, 0) for index in range(3, self.bots.count))
+            self.unplanned = deque((index, 0) for index in range(self.squads.ally_count, self.bots.count))
         self.group_drops = {}
         self.next_allies_plan = 0.
         self.routes = {}
@@ -72,10 +72,10 @@ class BotInsertion:
         return tuple(round(a + (b - a) * fraction) for a, b in zip(self.origin, self.endpoint))
 
     def plan(self):
-        groups = max(1, (self.bots.count-3)//4 if self.squads else math.ceil(self.bots.count / 3))
+        groups = max(1, (self.bots.count-self.squads.ally_count)//self.squads.SIZE if self.squads else self.bots.count)
         for _ in range(min(4, len(self.unplanned))):
             index, attempt = self.unplanned.popleft()
-            group = (index-3)//4 if self.squads else index//3
+            group = (index-self.squads.ally_count)//self.squads.SIZE if self.squads else index
             if self.squads and group in self.group_drops:
                 launch,anchor,jump_at=self.group_drops[group]
                 landing=self.nearby_landing(anchor,index%4)
@@ -119,7 +119,7 @@ class BotInsertion:
         height=self.population.terrain.height_at(*anchor[:2])
         if height is None or height<6499.99:return
         ground=(*anchor[:2],round(height)+5)
-        for slot in range(3):
+        for slot in range(self.squads.ally_count):
             uid=self.bots.FIRST_UID+slot
             actor=self.bots.actors.get(uid)
             if actor is not None and not actor.get('airborne'):continue
@@ -136,7 +136,9 @@ class BotInsertion:
         start = position if announce else actor['position']
         tick = self.bots.motion_tick(now) if self.bots.motion_tick else max(1, round((now - self.started) * 1000 / PEER_TICK_MS))
         profile_changed = actor.pop('descent_needs_pose', False)
-        refresh_pose = announce or phase != previous_phase or profile_changed
+        refresh_pose = (announce or phase != previous_phase or profile_changed
+                        or now >= actor.get('descent_pose_at', math.inf))
+        if refresh_pose:actor['descent_pose_at']=now+1.
         first_tick = tick if announce else max(1, actor.get('descent_tick', tick - 1) + 1)
         replies = []
         if any(abs(a - b) > 32767 for a, b in zip(start, position)):
@@ -153,12 +155,14 @@ class BotInsertion:
         # waypoint when it carries a pose, even on the first stationary sample.
         replies.append(peer_locomotion(uid, start, position, actor['sequence'], max(speed, 1 if action else 0), heading,
                                        first_tick, next_tick, end_action=action, airborne=True))
-        if action == DESCENT_ACTION['parachute']:
+        if action == DESCENT_ACTION['parachute'] and (announce or profile_changed or phase!=previous_phase
+                                                     or now>=actor.get('canopy_sent_at',-math.inf)+2):
             actor['canopy_cue_at'] = now + self.CANOPY_CUE_DELAY
         if phase != 'parachute':
             actor.pop('canopy_cue_at', None)
         elif now >= actor.get('canopy_cue_at', math.inf):
             replies.append(peer_parachute_open(uid))
+            actor['canopy_sent_at']=now
             del actor['canopy_cue_at']
         actor['descent_tick'] = next_tick
         return replies

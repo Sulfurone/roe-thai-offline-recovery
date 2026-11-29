@@ -157,8 +157,8 @@ class BotRoster:
                      for x in range(1,8) for y in range(1,8)
                      if math.dist((width*x/8,width*y/8),position[:2])>24000]
             rng.shuffle(sectors)
-            self.placement_anchors=[position]*min(3,self.count)
-            group_size=4 if self.squads else 3
+            self.placement_anchors=[position]*min(self.squads.ally_count if self.squads else 3,self.count)
+            group_size=self.squads.SIZE if self.squads else 1
             self.placement_anchors.extend(sectors[i//group_size%len(sectors)] if sectors else position
                                           for i in range(self.count-len(self.placement_anchors)))
             self.pending_placements=deque(range(self.count))

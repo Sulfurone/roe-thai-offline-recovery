@@ -23,6 +23,19 @@ def roster(count):
 
 
 class BotDescentTests(unittest.TestCase):
+    def test_airborne_pose_is_repeated_after_late_model_loading(self):
+        game=OfflineGameplay();bots=roster(6)
+        population=WorldPopulation(ControlSession(game),Flat(),bots=bots)
+        insertion=BotInsertion(population);insertion.started=100
+        uid=bots.FIRST_UID
+        descent=Descent((120000,120000,75000),(121000,120000,6505),100)
+        bots.actors[uid]=dict(position=descent.sample(101)[0],sequence=1,airborne=True,descent_phase='freefall')
+        first=insertion.move_peer(uid,descent,101,announce=True)
+        self.assertEqual(first[0][1][35],4)
+        bots.actors[uid]['position']=descent.sample(102.1)[0]
+        again=insertion.move_peer(uid,descent,102.1)
+        self.assertEqual(again[0][1][35],4)
+
     def test_offscreen_survivor_keeps_running_into_zone_after_leaving_interest(self):
         from types import SimpleNamespace
 
@@ -41,7 +54,7 @@ class BotDescentTests(unittest.TestCase):
         for now in (150.5,151,151.5):
             self.assertEqual(ai.tick(now),[])
         self.assertFalse(bots.actors[uid].get('zone_running'))
-        self.assertEqual(bots.actors[uid]['origin'],(120700,120000,6505))
+        self.assertEqual(bots.actors[uid]['origin'],(120733,120000,6505))
 
     def test_large_roster_rotates_active_updates_after_spending_time_slice(self):
         game=OfflineGameplay()

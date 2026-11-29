@@ -35,6 +35,26 @@ def setup(count=7):
 
 
 class SquadTests(unittest.TestCase):
+    def test_legacy_duo_choice_also_allocates_matching_teams(self):
+        game=OfflineGameplay();bots=roster(63)
+        squads=BotSquads(game,bots,size=2)
+        self.assertEqual(len(squads.members(game.actor_uid)),2)
+        self.assertEqual(len(set(squads.teams.values())),32)
+
+    def test_following_does_not_pull_an_arrived_ally_back_outside_the_next_circle(self):
+        from types import SimpleNamespace
+        game,bots,_,ai,_=setup()
+        uid=bots.FIRST_UID
+        bots.zones=SimpleNamespace(migration_target=lambda *_:SimpleNamespace(x=120000,y=121000,radius=500))
+        ai.previous_tick=100
+        ai.brain_for(uid,100)
+        game.player_position=(125000,121000,6505)
+        game.accept_self_position(game.player_position,100)
+        before=bots.actors[uid]['position']
+        ai.follow_squad(ai.brains[uid],100,.5)
+        self.assertEqual(bots.actors[uid]['position'],before)
+        self.assertEqual(ai.brains[uid].phase,'zone_hold')
+
     def test_full_match_is_one_human_three_allies_and_fifteen_enemy_squads(self):
         game,bots,squads,_,_=setup(63)
         self.assertEqual(len(set(squads.teams.values())),16)

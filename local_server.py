@@ -169,7 +169,7 @@ def main():
     parser.add_argument('--world-bot-ai',action='store_true',
                         help='Experimental local perception/chase/fire; requires explicit combat and static bounds')
     parser.add_argument('--world-bot-squads',action='store_true',
-                        help='Three human allies; remaining bots form squads of four')
+                        help='Use the native lobby mode for solo, duo or four-person bot teams')
     parser.add_argument('--world-bot-mode',choices=('target','patrol','combat'),default='combat',
                         help='Initial local bot mode; the native overlay can change it in-session')
     parser.add_argument('--world-throwable-combat',action='store_true',
@@ -806,9 +806,9 @@ def main():
                         client_boarding=args.control_client_boarding,
                         exit_visibility=bot_visibility) if control or args.world_populate else None
                     bots=BotRoster(bot_profile,args.world_bots) if bot_profile is not None else None
-                    if args.world_bot_squads:
+                    if args.world_bot_squads and (lobby is None or lobby.mode != 0):
                         from offline_bot_squads import BotSquads
-                        squads=BotSquads(gameplay,bots)
+                        squads=BotSquads(gameplay,bots,size=2 if lobby is not None and lobby.mode==2 else 4)
                         if native_result_name is not None:squads.player_name=native_result_name
                         elif team_body is not None:
                             length=struct.unpack_from('>I',team_body,40)[0]
@@ -1234,6 +1234,10 @@ def main():
                             if lobby is not None:
                                 match_mode = lobby.request_start(message_id, application[26:])
                                 if match_mode is not None:
+                                    # Mode is selected in the original lobby.
+                                    # Build this match from that selection, not
+                                    # the mode saved when the connection opened.
+                                    reset_round()
                                     started = time.monotonic()
                                     lobby_pushes = [(started + index * args.push_delay, mid, path)
                                                     for index, (mid, path) in enumerate(push_specs)]

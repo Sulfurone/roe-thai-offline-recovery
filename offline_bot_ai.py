@@ -622,6 +622,13 @@ class BotAI:
     def follow_squad(self, brain, now, dt):
         destination=self.squads.follow_destination(brain.uid,now) if self.squads else None
         if destination is None:return None
+        if self.bots.zones is not None:
+            actor=self.bots.actors[brain.uid]
+            zone=self.bots.zones.migration_target(now,actor['position'],self.RUN_SPEED,
+                                                  actor.get('zone_running',False))
+            if zone is not None and math.hypot(destination[0]-zone.x,destination[1]-zone.y)>zone.radius:
+                brain.phase='zone_hold'
+                return self.stop_walking(brain.uid)
         brain.phase='follow_squad'
         brain.loot_entity=None
         return self.walk_towards(brain.uid,destination,dt,speed=self.RUN_SPEED)
@@ -661,7 +668,7 @@ class BotAI:
         dx,dy=point[0]-zone.x,point[1]-zone.y
         distance=math.hypot(dx,dy)
         if distance<=zone.radius:return None
-        interior=max(0.,zone.radius-min(500.,zone.radius/4))
+        interior=max(0.,zone.radius-min(1500.,zone.radius/3))
         return (zone.x+dx*interior/distance,zone.y+dy*interior/distance,point[2])
 
     def offscreen_zone(self, now):

@@ -11,13 +11,16 @@ class BotSquads:
     SIZE = 4
     CONTACT_SECONDS = 8.
 
-    def __init__(self, game, bots):
-        if bots.count < 3 or (bots.count - 3) % self.SIZE:
+    def __init__(self, game, bots, *, size=4):
+        if size not in (2,4):raise ValueError('Unsupported squad size')
+        self.SIZE=size
+        self.ally_count=size-1
+        if bots.count < self.ally_count or (bots.count - self.ally_count) % self.SIZE:
             raise ValueError('Squads require three allies and complete enemy teams of four')
         self.game, self.bots = game, bots
         self.teams = {game.actor_uid: 1}
         for index in range(bots.count):
-            self.teams[bots.FIRST_UID + index] = 1 if index < 3 else 2 + (index - 3) // self.SIZE
+            self.teams[bots.FIRST_UID + index] = 1 if index < self.ally_count else 2 + (index - self.ally_count) // self.SIZE
         self.contacts = {}
         self.next_snapshot = 0.
         self.player_name = b'Player\0'

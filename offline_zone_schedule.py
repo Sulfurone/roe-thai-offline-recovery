@@ -160,11 +160,11 @@ class ZoneSchedule:
         index,current,target,phase,elapsed,total=self.stage_at(now)
         if index==len(self.plan.stages) and current.radius==0:return None
         remaining=total-elapsed
-        if already_running or phase==2 or remaining<=60:return target
+        if already_running or phase==2 or remaining<=120:return target
         if position is not None:
             outside=math.hypot(position[0]-target.x,position[1]-target.y)-target.radius
             # Allow time for terrain and detours on approaches longer than one minute.
-            if remaining<=15+max(0,outside)/(run_speed*.65):return target
+            if remaining<=45+max(0,outside)/(run_speed*.45):return target
         return current
 
     def start_if_due(self, now):

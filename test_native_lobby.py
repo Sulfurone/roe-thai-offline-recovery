@@ -95,8 +95,18 @@ class NativeLobbyTests(unittest.TestCase):
 
     def test_invalid_modes_are_rejected_without_mutation(self):
         lobby = NativeLobby(team_template())
-        self.assertEqual(lobby.handle(0x702b, bytes(4)), [(0x702c, struct.pack('>II', 1, 1))])
+        self.assertEqual(lobby.handle(0x702b, struct.pack('>I',99)), [(0x702c, struct.pack('>II', 1, 1))])
         self.assertEqual(lobby.mode, 1)
+
+    def test_solo_selection_is_persisted_and_sends_the_native_solo_start(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'lobby.json'
+            lobby=NativeLobby(team_template(),path)
+            self.assertEqual(lobby.handle(0x702b,bytes(4)),[(0x702c,bytes(8))])
+            restored=NativeLobby(team_template(),path)
+            self.assertEqual(restored.mode,0)
+            self.assertEqual(struct.unpack_from('>I',restored.team_body(),12)[0],0)
+            self.assertEqual(restored.request_start(0x6e29,struct.pack('>I',1)),1)
 
     def test_create_and_leave_use_original_response_ids(self):
         lobby = NativeLobby(team_template())
@@ -335,7 +345,9 @@ class NativeLobbyTests(unittest.TestCase):
                             send(0x0dcd, lobby_notice)
                             send(0x6e2b, b'\0')
                             self.assertEqual(receive(), (0x6e2c, bytes(4)))
-                            send(0x6e29, struct.pack('>I', 2))
+                            send(0x702b,bytes(4))
+                            self.assertEqual(receive(),(0x702c,bytes(8)))
+                            send(0x6e29, struct.pack('>I', 1))
                             self.assertEqual(receive(), (0x1234, push.read_bytes()))
                             self.assertEqual(receive(), (0x0dcf, push.read_bytes()))
                             send(0x0dcd, map_notice)
