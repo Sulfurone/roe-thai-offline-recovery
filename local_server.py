@@ -719,7 +719,7 @@ def main():
                 work_counts=dict(packets=0,population=0,control=0,position=0)
                 work_started=time.monotonic()
                 max_loop_seconds=max_background_seconds=max_dispatch_seconds=0.
-                phase_max=dict(position=0.,control=0.,population=0.,world_send=0.,ai=0.,ai_send=0.)
+                phase_max=dict(position=0.,control=0.,population=0.,landing_loot=0.,world_send=0.,ai=0.,ai_send=0.)
                 pending_world = deque()
                 pending_landing_loot = deque()
                 world_batch_total = 0
@@ -1060,21 +1060,26 @@ def main():
                         defer_distant = False
                         if population is not None and loaded_pushes_sent:
                             now = time.monotonic()
+                            previous_touchdown = landing_traffic.touched_at
                             priority = landing_traffic.update(gameplay,population.terrain,now)
+                            if previous_touchdown is None and landing_traffic.touched_at is not None:
+                                emit('landing_touchdown',position=gameplay.self_position)
                             if priority != landing_priority:
                                 landing_priority = priority
                                 emit('landing_traffic',prioritized=priority,position=gameplay.player_position)
                             if population.insertion is not None and population.insertion.staged:
                                 defer_distant = landing_traffic.defer_distant(now,gameplay.aircraft_exit_at)
                                 population.insertion.defer_distant = defer_distant
-                        pace_landing_world = (landing_priority or
-                                              defer_distant and landing_traffic.touched_at is not None)
+                        settling_landing = defer_distant and landing_traffic.touched_at is not None
+                        pace_landing_world = landing_priority or settling_landing
                         sent_landing_loot = False
                         if (landing_priority and landing_traffic.loot_position is not None
                                 and world_turn and not pending_landing_loot and not writer.pending
                                 and cadence.due('landing_loot')):
+                            phase_started=time.monotonic()
                             pending_landing_loot.extend(population.landing_loot(
-                                landing_traffic.loot_position,time.monotonic()))
+                                landing_traffic.loot_position,phase_started))
+                            phase_max['landing_loot']=max(phase_max['landing_loot'],time.monotonic()-phase_started)
                         if (pending_landing_loot and world_turn and not writer.pending
                                 and select.select([], [connection], [], 0)[1] and cadence.due('world_send')):
                             loot_batch = [pending_landing_loot.popleft()
@@ -1123,16 +1128,15 @@ def main():
                         if (ai is not None and state=='transport_ready' and loaded_pushes_sent and world_turn
                                 and not sent_landing_loot
                                 and not writer.pending
-                                and cadence.due('ai',interval=.18 if landing_priority else None)
+                                and cadence.due('ai',interval=.22 if pace_landing_world else None)
                                 and select.select([], [connection], [], 0)[1]):
                             phase_started=time.monotonic()
                             clock_packet=ai.sync_motion_clock(phase_started)
                             replies=[clock_packet] if clock_packet is not None else []
                             events = []
                             if not pending_world:
-                                suppress_distant_motion = landing_priority or defer_distant
-                                replies.extend(ai.tick(phase_started,quiet=True) if suppress_distant_motion
-                                               else ai.tick(phase_started))
+                                replies.extend(ai.tick(phase_started,quiet=landing_priority or defer_distant,
+                                                       settling=pace_landing_world))
                                 events = ai.events
                             phase_max['ai']=max(phase_max['ai'],time.monotonic()-phase_started)
                             phase_started=time.monotonic()
@@ -1147,7 +1151,12 @@ def main():
                                 and cadence.due('population')):
                             work_counts['population']+=1
                             phase_started=time.monotonic()
-                            packets=(population.tick_landing_peers(phase_started) if landing_priority else population.tick())
+                            if landing_priority:
+                                packets=population.tick_landing_peers(phase_started)
+                            elif settling_landing:
+                                packets=population.tick(settling=True)
+                            else:
+                                packets=population.tick()
                             pending_world.extend(packets)
                             world_batch_total = len(pending_world)
                             phase_max['population']=max(phase_max['population'],time.monotonic()-phase_started)

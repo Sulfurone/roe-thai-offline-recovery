@@ -19,6 +19,31 @@ class Surface:
 
 
 class PopulationTests(unittest.TestCase):
+    def test_landing_cell_spawns_loot_while_floor_sampling_and_vehicles_wait(self):
+        from types import SimpleNamespace
+
+        from offline_client_map import ThaiClientMap
+        from offline_indoor_loot import IndoorFloors
+
+        game=ready_game(empty_start=True)
+        game.player_position=(100000,200000,7005)
+        floor=SimpleNamespace(width=409600,height_at=lambda x,y:7000)
+        house=(100000,200000,800,7000)
+        terrain=ThaiClientMap(floor,b'',[house],[(100000,200000,7000,1,0)])
+        terrain.indoor_floors=IndoorFloors(None)
+        population=WorldPopulation(ControlSession(game),terrain)
+        with (patch.object(terrain.indoor_floors,'candidates',return_value=()) as sample,
+              patch.object(population,'try_vehicles',return_value=[]) as vehicles):
+            packets=population.tick(settling=True)
+            self.assertTrue(packets)
+            self.assertEqual({mid for mid,_ in packets},{0x821})
+            self.assertEqual(population.tick(settling=True),[])
+            sample.assert_not_called()
+            vehicles.assert_not_called()
+            population.tick()
+            sample.assert_called_once_with(house)
+            vehicles.assert_called_once()
+
     def test_first_landing_cell_sends_loot_before_airborne_peer_updates(self):
         game=ready_game(empty_start=True)
         game.player_position=(100000,200000,7005)

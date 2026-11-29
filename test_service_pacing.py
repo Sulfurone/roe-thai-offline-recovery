@@ -36,6 +36,20 @@ class ServicePacingTests(unittest.TestCase):
         self.assertFalse(traffic.defer_distant(30,1))
         self.assertFalse(LandingTraffic().defer_distant(100,1))
 
+    def test_touchdown_after_long_glide_keeps_full_landing_budget(self):
+        from types import SimpleNamespace
+        game=SimpleNamespace(aircraft_continue_route=True,aircraft_exit_at=1,actor_ready=True,
+                             seated=False,self_position=(100,100,9100),has_fresh_self_position=lambda now: True)
+        terrain=SimpleNamespace(height_at=lambda x,y:6500)
+        traffic=LandingTraffic()
+        self.assertTrue(traffic.update(game,terrain,80))
+        game.self_position=(100,100,6800)
+        self.assertTrue(traffic.update(game,terrain,98))
+        self.assertTrue(traffic.update(game,terrain,103))
+        self.assertFalse(traffic.update(game,terrain,104))
+        self.assertTrue(traffic.defer_distant(115,1))
+        self.assertFalse(traffic.defer_distant(116,1))
+
     def test_landing_world_batch_sends_nearest_ground_items_first(self):
         from types import SimpleNamespace
         stacks={1:SimpleNamespace(position=(0,0,6500)),2:SimpleNamespace(position=(500,0,6500)),

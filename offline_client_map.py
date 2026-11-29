@@ -278,11 +278,14 @@ class ThaiClientMap:
                             break
         return sorted(candidates)
 
-    def loot_placer(self, position, *, nearby_first=4, accept=None):
+    def loot_placer(self, position, *, nearby_first=4, accept=None, sample_floors=True):
         x,y,_ = position
         distance = lambda p: math.hypot(p[0]-x,p[1]-y)
-        floors = (self.indoor_floors.nearby(position,self.loot_houses(position))
-                  if self.indoor_floors is not None else [])
+        floors = []
+        if self.indoor_floors is not None:
+            houses = self.loot_houses(position)
+            floors = (self.indoor_floors.nearby(position,houses) if sample_floors
+                      else self.indoor_floors.nearby(position,houses,sample=False))
         doors = [door for door in sorted(self.doors,key=distance)[:32] if distance(door)<=35000]
         nearby = sorted([(point,False) for point in floors]+[(door,True) for door in doors],
                         key=lambda choice: distance(choice[0]))

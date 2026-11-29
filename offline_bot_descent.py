@@ -215,7 +215,7 @@ class BotInsertion:
         actor['descent_sent_at'] = now
         return replies
 
-    def tick(self, now, *, quiet=False):
+    def tick(self, now, *, quiet=False, settling=False):
         if self.anchors is None:
             if self.game.route_started is None or self.game.route_origin is None:
                 return []
@@ -237,7 +237,10 @@ class BotInsertion:
                 self.bots.actors[uid] = actor
             ally = self.squads and self.squads.same_team(uid,self.game.actor_uid)
             nearby = ally or math.dist(self.game.player_position[:2],position[:2])<=self.NEARBY_RANGE
-            interval = (.5 if ally else 2.) if quiet else (0. if nearby else self.DISTANT_UPDATE_INTERVAL)
+            if quiet or settling:
+                interval = .5 if ally else 1. if nearby else 2.
+            else:
+                interval = 0. if nearby else self.DISTANT_UPDATE_INTERVAL
             if uid in spectators and (phase!=actor.get('descent_phase')
                     or actor.get('descent_needs_pose') or now>=actor.get('glider_cue_at',math.inf)
                     or now-actor.get('descent_sent_at',-math.inf)>=interval):
@@ -254,7 +257,8 @@ class BotInsertion:
         if not self.staged:
             replies.extend(self.bots.update_interest(self.game.player_position,now))
         elif now>=self.next_introduction_at:
-            radius=self.LANDING_INTEREST_RANGE if self.defer_distant else None
+            radius=(self.bots.ENTER_RANGE if settling else
+                    self.LANDING_INTEREST_RANGE if self.defer_distant else None)
             position=self.game.self_position or self.game.player_position
             introduction=self.bots.update_interest(position,now,radius=radius,max_new=1)
             if self.bots.active - spectators:
@@ -263,5 +267,6 @@ class BotInsertion:
         for uid in sorted(self.bots.active - spectators):
             if uid in self.routes and self.bots.actors[uid]['airborne']:
                 replies.extend(self.move_peer(uid, self.routes[uid], now, announce=True))
-        replies.extend(self.bots.tick(self.population,now,retry_limit=1 if self.staged else None))
+        if not settling:
+            replies.extend(self.bots.tick(self.population,now,retry_limit=1 if self.staged else None))
         return replies

@@ -1097,7 +1097,7 @@ class BotAI:
             replies.append(self.ground_motion(uid,actor,start,point,self.RUN_SPEED,lead=lead))
         return replies
 
-    def tick(self,now=None,*,quiet=False):
+    def tick(self,now=None,*,quiet=False,settling=False):
         now=time.monotonic() if now is None else now
         self.events=[]
         dt=min(.5,max(0,now-self.previous_tick)) if self.previous_tick is not None else 0
@@ -1139,7 +1139,7 @@ class BotAI:
             nearby=sorted(surface_actors)[:self.DETAIL_LIMIT]
             self.detailed={uid for _,_,uid,_ in nearby}
         zone=self.bots.zones.migration_target(now) if self.bots.zones is not None else None
-        if self.zone_navigation is not None and zone is not None and self.mode!='target':
+        if not settling and self.zone_navigation is not None and zone is not None and self.mode!='target':
             self.zone_navigation.prepare((zone.x,zone.y))
             self.zone_navigation.advance()
         if self.driving is not None and self.driving.trips:
@@ -1156,10 +1156,10 @@ class BotAI:
 
             replies.extend(self.driving.tick(now,self.motion_tick(now),self.mode=='combat',should_dismount))
             self.events.extend(self.driving.events)
-        if self.mode=='combat':
+        if not settling and self.mode=='combat':
             replies.extend(self.offscreen_fights(now))
             replies.extend(self.offscreen_squads(now))
-        if self.mode!='target':replies.extend(self.offscreen_zone(now))
+        if not settling and self.mode!='target':replies.extend(self.offscreen_zone(now))
         if self.detailed is not None:
             if not quiet:replies.extend(self.sync_distant_motion(actors,now))
             actors=tuple((uid,actor) for uid,actor in actors if uid in self.detailed)

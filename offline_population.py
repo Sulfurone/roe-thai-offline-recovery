@@ -314,7 +314,7 @@ class WorldPopulation:
             stacks.extend(self.landmark_pile(game,rng,spot))
         else:
             prepare=getattr(self.terrain,'loot_placer',None)
-            placer=prepare(position,nearby_first=12,accept=same_floor) if prepare else None
+            placer=prepare(position,nearby_first=12,accept=same_floor,sample_floors=False) if prepare else None
             for _ in range(self.LANDING_LOOT_PILES):
                 if len(world.stacks)+pile_size>limit:
                     break
@@ -375,9 +375,10 @@ class WorldPopulation:
     def tick_landing_peers(self,now):
         return self.insertion.tick(now,quiet=True) if self.insertion is not None else []
 
-    def tick(self):
+    def tick(self, *, settling=False):
         game = self.control.gameplay
-        insertion_replies = self.insertion.tick(time.monotonic()) if self.insertion is not None else []
+        insertion_replies = (self.insertion.tick(time.monotonic(),settling=settling)
+                             if self.insertion is not None else [])
         replies = []
         if (not game or not game.actor_ready
                 or game.seated and self.control.active_vehicle is None):
@@ -393,6 +394,7 @@ class WorldPopulation:
         if not -100 <= height <= 1500:
             if (1500 < height <= 12000 and not game.seated and self.vehicles
                     and self.control.vehicle_template is not None
+                    and not (self.insertion is not None and self.insertion.staged and game.aircraft_exit_at is not None)
                     and hasattr(self.terrain, 'prefetch_roads')):
                 self.terrain.prefetch_roads(position)
             return insertion_replies
@@ -407,6 +409,8 @@ class WorldPopulation:
                 # before building another full set of nearby entities.
                 cell = previous_cell
         if cell in self.visited or len(self.visited) >= 1024:
+            if settling:
+                return replies+self.nearest_loot_first(loot_replies,position)+insertion_replies
             loot_replies.extend(self.upstairs(position))
             replies.extend(self.nearest_loot_first(loot_replies,position))
             spawned=self.try_peers(position)
@@ -420,7 +424,8 @@ class WorldPopulation:
         world = game.ground_loot
         if self.loot and world and world.announced:
             prepare_loot = getattr(self.terrain, 'loot_placer', None)
-            loot_placer = prepare_loot(position) if prepare_loot is not None else None
+            loot_placer = (prepare_loot(position,sample_floors=not settling)
+                           if prepare_loot is not None else None)
             loot_spots=[]
             new_loot=[]
             for _ in range(self.clusters):
@@ -476,6 +481,8 @@ class WorldPopulation:
                         new_loot.append(item)
             loot_replies.extend(stack.spawn() for stack in new_loot)
         replies.extend(self.nearest_loot_first(loot_replies,position))
+        if settling:
+            return replies+insertion_replies
         replies.extend(self.try_vehicles(position,rng,cell))
         # Send landing-cell loot before the peer descent batch.
         replies.extend(insertion_replies)

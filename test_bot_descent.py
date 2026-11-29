@@ -34,14 +34,15 @@ class BotDescentTests(unittest.TestCase):
         insertion.unplanned.clear()
         insertion.staged=insertion.defer_distant=True
         near=bots.FIRST_UID
-        for index,x in enumerate((120000,210000,280000)):
+        for index,x in enumerate((120000,142000,280000)):
             insertion.routes[near+index]=Descent((x,120000,8305),(x,120500,6505),100)
         insertion.tick(100)
         self.assertEqual(bots.active,{near})
         self.assertEqual(len(bots.actors),3)
-        insertion.tick(102.25)
+        packets=insertion.tick(102.25,settling=True)
         self.assertTrue(all(not actor['airborne'] for actor in bots.actors.values()))
         self.assertEqual(bots.active,{near})
+        self.assertFalse(any(mid==0xbe7 for mid,_ in packets))
         insertion.defer_distant=False
         insertion.tick(103)
         self.assertEqual(len(bots.active),2)

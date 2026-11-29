@@ -86,7 +86,7 @@ class IndoorFloors:
         self.cache[house]=result
         return result
 
-    def ready_buildings(self,position,houses):
+    def ready_buildings(self,position,houses,*,sample=True):
         ordered=sorted(houses,key=lambda h:math.hypot(h[0]-position[0],h[1]-position[1]))
         # Retire finished jobs, including houses the player has passed, so
         # exploration cannot permanently fill the bounded queue.
@@ -104,12 +104,12 @@ class IndoorFloors:
         for house in ordered[:12]:
             if math.hypot(house[0]-position[0],house[1]-position[1])>35000:continue
             points=self.cache.get(house)
-            if points is None:
+            if points is None and sample:
                 if self.executor is None:points=self.candidates(house)
                 elif house not in self.jobs and house not in self.failures and len(self.jobs)<24:
                     self.jobs[house]=self.executor.submit(self.candidates,house)
             if points:ready.append((house,points))
         return ready
 
-    def nearby(self,position,houses):
-        return [p for _,points in self.ready_buildings(position,houses) for p in points]
+    def nearby(self,position,houses,*,sample=True):
+        return [p for _,points in self.ready_buildings(position,houses,sample=sample) for p in points]

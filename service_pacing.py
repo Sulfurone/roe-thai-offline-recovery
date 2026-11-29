@@ -44,10 +44,10 @@ class LandingTraffic:
     APPROACH_HEIGHT = 3200
     TOUCHDOWN_HEIGHT = 400
     LOOT_HEIGHT = 750
-    SETTLE_SECONDS = 5.
+    SETTLE_SECONDS = 6.
     MAX_SECONDS = 18.
     DISTANT_RELEASE_SECONDS = 18.
-    INTERVAL = .12
+    INTERVAL = .18
     WORLD_BATCH = 3
     NEAR_LOOT_BATCH = 5
     NEAR_LOOT_DISTANCE = 800
@@ -83,8 +83,8 @@ class LandingTraffic:
             self.loot_position = game.self_position
         if self.approached_at is None:
             return False
-        self.done = (now - self.approached_at >= self.MAX_SECONDS
-                     or self.touched_at is not None and now - self.touched_at >= self.SETTLE_SECONDS)
+        self.done = (now - self.touched_at >= self.SETTLE_SECONDS if self.touched_at is not None
+                     else now - self.approached_at >= self.MAX_SECONDS)
         return not self.done
 
     def world_batch(self, pending, stacks, point):
@@ -110,9 +110,8 @@ class LandingTraffic:
         return replies
 
     def defer_distant(self, now, exited_at):
+        if self.touched_at is not None:
+            return now-self.touched_at<self.DISTANT_RELEASE_SECONDS
         if exited_at is not None and now-exited_at>=90:
             return False
-        touchdown = self.touched_at
-        if touchdown is None and self.done:
-            touchdown = self.approached_at + self.MAX_SECONDS
-        return touchdown is None or now-touchdown<self.DISTANT_RELEASE_SECONDS
+        return not self.done or now-self.approached_at<self.MAX_SECONDS+self.DISTANT_RELEASE_SECONDS
