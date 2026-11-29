@@ -15,11 +15,20 @@ from unittest.mock import patch
 import local_server
 from offline_bots import POSITION_MARKER
 from test_control_panel import jeep_template
+from test_native_lobby import team_template
 from tpdu import decrypt,encrypt,frame,read_frame
 
 
 class SquadSessionTests(unittest.TestCase):
     def test_squad_startup_and_teammate_hp_use_the_real_encrypted_stream(self):
+        self.check_team_startup(mode=None, size=4)
+
+    def test_native_team_selection_sets_the_number_of_teammates(self):
+        for mode, size in ((1, 2), (2, 4)):
+            with self.subTest(mode=mode):
+                self.check_team_startup(mode=mode, size=size)
+
+    def check_team_startup(self, *, mode, size):
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary)
             terrain=root/'surface.repx'
@@ -45,6 +54,11 @@ class SquadSessionTests(unittest.TestCase):
                   '--world-bots','7','--world-bot-profile',str(profile),'--world-bot-combat',
                   '--world-bot-ai','--world-bot-squads','--world-bot-occlusion',str(occlusion),
                   '--push-after-load-success',f'0x1234:{ready}']
+            if mode is not None:
+                team = root/'team.bin'
+                team.write_bytes(team_template())
+                argv.extend(['--native-lobby', '--team-body-file', str(team),
+                             '--push-after-team', f'0x0dcf:{ready}'])
             output=io.StringIO();errors=queue.Queue()
             def serve():
                 try:local_server.main()
@@ -70,25 +84,37 @@ class SquadSessionTests(unittest.TestCase):
                         def send(mid,body):
                             packet=struct.pack('>IH',26+len(body),mid)+bytes(16)+struct.pack('>I',mid)+body
                             client.sendall(frame(0,body=encrypt(packet,bytes(16))))
-                        send(0xdcd,bytes(4));send(0xdcd,bytes(4))
+                        def receive():
+                            _,_,cipher,*_=read_frame(client)
+                            packet=decrypt(cipher,bytes(16))
+                            return struct.unpack_from('>H',packet,4)[0], packet[10:]
+                        if mode is None:
+                            send(0xdcd,bytes(4));send(0xdcd,bytes(4))
+                        else:
+                            send(0x0dcd,bytes(4))  # Lobby scene.
+                            send(0x702b,struct.pack('>I',mode))
+                            self.assertEqual(receive(),(0x702c,struct.pack('>II',0,mode)))
+                            send(0x6e29,struct.pack('>I',mode+1))
+                            self.assertEqual(receive(),(0x0dcf,ready.read_bytes()))
+                            send(0x0dcd,struct.pack('>I',1))  # Match scene.
                         send(0x2a,struct.pack('>I3i',1,325800,271700,6505))
                         deadline=time.monotonic()+3
                         snapshot=None
                         while time.monotonic()<deadline:
-                            _,_,cipher,*_=read_frame(client)
-                            packet=decrypt(cipher,bytes(16))
-                            if struct.unpack_from('>H',packet,4)[0]==0xd70:
-                                snapshot=packet[10:];break
+                            message,body=receive()
+                            if message==0xd70:
+                                snapshot=body;break
                         self.assertIsNotNone(snapshot)
-                        self.assertEqual(struct.unpack_from('>I',snapshot)[0],4)
-                        self.assertEqual(snapshot[16:23],b'Player\0')
+                        self.assertEqual(struct.unpack_from('>I',snapshot)[0],size)
+                        player_name=b'Player\0' if mode is None else b'Test\0'
+                        self.assertEqual(snapshot[16:16+len(player_name)],player_name)
                         offset=4;members=[]
-                        for _ in range(4):
+                        for _ in range(size):
                             uid,length=struct.unpack_from('>QI',snapshot,offset)
                             members.append(uid);offset+=12+length
                             self.assertEqual(struct.unpack_from('>I',snapshot,offset+17)[0],1000)
                             offset+=65
-                        self.assertEqual(len(set(members)),4)
+                        self.assertEqual(len(set(members)),size)
                         self.assertEqual(struct.unpack_from('>Q',snapshot,len(snapshot)-8)[0],1)
                         target=struct.pack('>Q',members[1])
                         for mid,response_id,expected in ((0xd64,0xd65,struct.pack('>II',8,1)),
@@ -97,10 +123,9 @@ class SquadSessionTests(unittest.TestCase):
                             deadline=time.monotonic()+3
                             response=None
                             while time.monotonic()<deadline:
-                                _,_,cipher,*_=read_frame(client)
-                                packet=decrypt(cipher,bytes(16))
-                                if struct.unpack_from('>H',packet,4)[0]==response_id:
-                                    response=packet[10:]
+                                message,body=receive()
+                                if message==response_id:
+                                    response=body
                                     break
                             # A healthy teammate cannot be revived. Both
                             # original request IDs must reach the squad adapter.
@@ -110,9 +135,9 @@ class SquadSessionTests(unittest.TestCase):
                 self.assertFalse(worker.is_alive())
                 if not errors.empty():raise errors.get()
             events=[json.loads(line) for line in output.getvalue().splitlines()]
-            allocation=next(event for event in events if event['event']=='bot_squads_ready')
-            self.assertEqual(allocation['teams'],2)
-            self.assertEqual(len(allocation['allies']),3)
+            allocation=[event for event in events if event['event']=='bot_squads_ready'][-1]
+            self.assertEqual(allocation['teams'],8//size)
+            self.assertEqual(len(allocation['allies']),size-1)
 
 
 if __name__=='__main__':unittest.main()

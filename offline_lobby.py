@@ -24,6 +24,9 @@ if (_catalog['version'] != 1 or len(POSITIONS) != 770
                for template, slot in POSITIONS.items())):
     raise ValueError('Unknown Thai wardrobe catalogue')
 CRATES = frozenset((2010000, 2010001))
+# Native TeamConstants used by the lobby's team selector.
+DUO_MODE = 1
+SQUAD_MODE = 2
 MATCH_CANCELLED = (0x6e2c, bytes(4))
 SOLO_UNREADY = (0x7038, bytes(8))
 TEAM_LEFT = (0x7022, bytes(8))
@@ -162,7 +165,7 @@ class NativeLobby:
         validate_team(team_body)
         self.template = bytes(team_body)
         self.state_file = Path(state_file) if state_file else None
-        self.mode = 1  # original start handler only sends for 1 (quad) / 2 (duo)
+        self.mode = SQUAD_MODE
         self.inventory = LobbyInventory()
         self.inventory_sent = False
         self.team_panel_sent = False
@@ -184,7 +187,7 @@ class NativeLobby:
         state = json.loads(self.state_file.read_text(encoding='utf8'))
         if not isinstance(state, dict) or set(state) != {'version', 'mode', 'items'} or state['version'] != 1:
             raise ValueError('Unknown native lobby profile; preserved without rewriting')
-        if type(state['mode']) is not int or state['mode'] not in (0, 1, 2):
+        if type(state['mode']) is not int or state['mode'] not in (0, DUO_MODE, SQUAD_MODE):
             raise ValueError('Invalid saved lobby mode')
         if not isinstance(state['items'], list) or len(state['items']) > 1024:
             raise ValueError('Invalid saved wardrobe size')
@@ -278,7 +281,7 @@ class NativeLobby:
             return replies
         if message in (0x701d, 0x702b) and len(body) == 4:
             mode = struct.unpack('>I', body)[0]
-            if self.start_requested or mode not in (0, 1, 2):
+            if self.start_requested or mode not in (0, DUO_MODE, SQUAD_MODE):
                 return [(0x702c, struct.pack('>II', 1, self.mode))]
             was_in_team = self.in_team
             self.mode, self.in_team = mode, mode != 0

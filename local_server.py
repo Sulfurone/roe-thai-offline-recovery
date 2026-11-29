@@ -45,7 +45,7 @@ from service_pacing import ServiceCadence
 from service_log import ServiceLog, CaptureFile
 from service_position import BufferedPositionFeed
 from service_mailbox import BufferedMailbox
-from offline_lobby import MATCH_CANCELLED, NativeLobby, world_with_wardrobe
+from offline_lobby import DUO_MODE, MATCH_CANCELLED, NativeLobby, world_with_wardrobe
 
 
 WORLD_SEND_BATCH = 16
@@ -807,7 +807,7 @@ def main():
                     bots=BotRoster(bot_profile,args.world_bots) if bot_profile is not None else None
                     if args.world_bot_squads and (lobby is None or lobby.mode != 0):
                         from offline_bot_squads import BotSquads
-                        squads=BotSquads(gameplay,bots,size=2 if lobby is not None and lobby.mode==2 else 4)
+                        squads=BotSquads(gameplay,bots,size=2 if lobby is not None and lobby.mode==DUO_MODE else 4)
                         if native_result_name is not None:squads.player_name=native_result_name
                         elif team_body is not None:
                             length=struct.unpack_from('>I',team_body,40)[0]

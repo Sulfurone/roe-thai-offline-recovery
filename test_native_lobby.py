@@ -81,7 +81,7 @@ class NativeLobbyTests(unittest.TestCase):
     def test_original_template_is_preserved_and_start_mode_is_valid(self):
         body = team_template()
         lobby = NativeLobby(body)
-        self.assertEqual(lobby.mode, 1)
+        self.assertEqual(lobby.mode, 2)
         self.assertEqual(lobby.team_body()[:12], body[:12])
         self.assertEqual(lobby.team_body()[16:], body[16:])
         self.assertEqual(body[12:16], bytes(4))
@@ -90,14 +90,14 @@ class NativeLobbyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'lobby.json'
             lobby = NativeLobby(team_template(), path)
-            self.assertEqual(lobby.handle(0x702b, struct.pack('>I', 2)),
-                             [(0x702c, struct.pack('>II', 0, 2))])
-            self.assertEqual(NativeLobby(team_template(), path).mode, 2)
+            self.assertEqual(lobby.handle(0x702b, struct.pack('>I', 1)),
+                             [(0x702c, struct.pack('>II', 0, 1))])
+            self.assertEqual(NativeLobby(team_template(), path).mode, 1)
 
     def test_invalid_modes_are_rejected_without_mutation(self):
         lobby = NativeLobby(team_template())
-        self.assertEqual(lobby.handle(0x702b, struct.pack('>I',99)), [(0x702c, struct.pack('>II', 1, 1))])
-        self.assertEqual(lobby.mode, 1)
+        self.assertEqual(lobby.handle(0x702b, struct.pack('>I',99)), [(0x702c, struct.pack('>II', 1, 2))])
+        self.assertEqual(lobby.mode, 2)
 
     def test_solo_selection_is_persisted_and_sends_the_native_solo_start(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -118,10 +118,10 @@ class NativeLobbyTests(unittest.TestCase):
         self.assertEqual(response[0],0x7030)
         self.assertEqual(struct.unpack_from('>I',response[1])[0],1)
         self.assertEqual(len(response[1]),len(lobby.team_body()))
-        replies=lobby.handle(0x702b,struct.pack('>I',1))
+        replies=lobby.handle(0x702b,struct.pack('>I',2))
         self.assertEqual([mid for mid,_ in replies],[0x702c,0x701e])
         self.assertTrue(lobby.in_team)
-        self.assertEqual(lobby.mode,1)
+        self.assertEqual(lobby.mode,2)
         self.assertEqual(struct.unpack_from('>I',lobby.handle(0x702f,b'\0')[0][1])[0],0)
 
     def test_create_and_leave_use_original_response_ids(self):
@@ -324,14 +324,14 @@ class NativeLobbyTests(unittest.TestCase):
                             # Lobby scene readiness is not a gameplay load event.
                             send(0x0dcd, lobby_notice if flight_rematch else bytes(4))
                             # A subsequent request is answered before the scene push.
-                            mode = 1 if flight_rematch else 2
+                            mode = 2 if flight_rematch else 1
                             send(0x702b, struct.pack('>I', mode))
                             self.assertEqual(receive(), (0x702c, struct.pack('>II', 0, mode)))
                             send(0x3e80, transfer())
                             self.assertEqual(receive()[0], 0x3e82)
                             self.assertEqual(receive()[0], 0x3e81)
                             self.assertTrue(profile.exists())
-                            send(0x7037 if flight_rematch else 0x6e29, struct.pack('>I', 1 if flight_rematch else 3))
+                            send(0x7037 if flight_rematch else 0x6e29, struct.pack('>I', 1 if flight_rematch else mode + 1))
                         if flight_rematch:
                             self.assertEqual(receive(), (0x6ef7, room.read_bytes()))
                         self.assertEqual(receive(), (0x1234, push.read_bytes()))
@@ -396,10 +396,10 @@ class NativeLobbyTests(unittest.TestCase):
                             self.assertEqual(receive(), (0x6e2c, bytes(4)))
                             self.assertEqual(receive(), (0x7022, bytes(8)))
                             self.assertEqual([receive()[0] for _ in range(5)], [0x5fb] + [0x3e82] * 4)
-                            send(0x701d, struct.pack('>I', 1))
+                            send(0x701d, struct.pack('>I', 2))
                             team_id, team_state = receive()
                             self.assertEqual(team_id, 0x701e)
-                            self.assertEqual(struct.unpack_from('>I', team_state, 12)[0], 1)
+                            self.assertEqual(struct.unpack_from('>I', team_state, 12)[0], 2)
                         if not native_lobby:
                             self.assertEqual(profile.read_bytes(), initial_profile)
                         client.sendall(frame(13))
