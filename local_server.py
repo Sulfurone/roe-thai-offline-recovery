@@ -833,6 +833,8 @@ def main():
                     population = WorldPopulation(control_session,population_surface,world_seed,bots=bots,
                         clusters=args.world_loot_clusters,vehicle_clusters=args.world_vehicle_clusters,
                         extra_items=args.world_extra_items,bot_start_delay=args.world_bot_start_delay) if args.world_populate else None
+                    if population is not None and population.insertion is not None:
+                        population.insertion.staged=observer is not None
                     ai=BotAI(gameplay,bots,population,bot_visibility,mode=args.world_bot_mode) if args.world_bot_ai else None
                     parcels = (BotParcels(gameplay,bots,ai) if ai is not None else
                                WorldParcels(gameplay) if supply_template is not None else None)
@@ -1054,11 +1056,18 @@ def main():
                                          sequence=observer.feed.sequence,client_pid=observer.feed.pid)
                                     observer.last_report=time.monotonic()
                             phase_max['position']=max(phase_max['position'],time.monotonic()-phase_started)
+                        defer_distant = False
                         if population is not None and loaded_pushes_sent:
-                            priority = landing_traffic.update(gameplay,population.terrain,time.monotonic())
+                            now = time.monotonic()
+                            priority = landing_traffic.update(gameplay,population.terrain,now)
                             if priority != landing_priority:
                                 landing_priority = priority
                                 emit('landing_traffic',prioritized=priority,position=gameplay.player_position)
+                            if population.insertion is not None and population.insertion.staged:
+                                defer_distant = landing_traffic.defer_distant(now,gameplay.aircraft_exit_at)
+                                population.insertion.defer_distant = defer_distant
+                        pace_landing_world = (landing_priority or
+                                              defer_distant and landing_traffic.touched_at is not None)
                         sent_landing_loot = False
                         if (landing_priority and landing_traffic.loot_position is not None
                                 and world_turn and not pending_landing_loot and not writer.pending
@@ -1115,7 +1124,9 @@ def main():
                             replies=[clock_packet] if clock_packet is not None else []
                             events = []
                             if not pending_world:
-                                replies.extend(ai.tick(phase_started,quiet=True) if landing_priority else ai.tick(phase_started))
+                                suppress_distant_motion = landing_priority or defer_distant
+                                replies.extend(ai.tick(phase_started,quiet=True) if suppress_distant_motion
+                                               else ai.tick(phase_started))
                                 events = ai.events
                             phase_max['ai']=max(phase_max['ai'],time.monotonic()-phase_started)
                             phase_started=time.monotonic()
@@ -1135,10 +1146,11 @@ def main():
                             world_batch_total = len(pending_world)
                             phase_max['population']=max(phase_max['population'],time.monotonic()-phase_started)
                         if (pending_world and world_turn and not writer.pending
-                                and cadence.due('world_send',interval=LandingTraffic.INTERVAL if landing_priority else None)
+                                and cadence.due('world_send',interval=LandingTraffic.INTERVAL
+                                                if pace_landing_world else None)
                                 and select.select([], [connection], [], 0)[1]):
                             phase_started=time.monotonic()
-                            if landing_priority:
+                            if pace_landing_world:
                                 replies = landing_traffic.world_batch(pending_world,gameplay.ground_loot.stacks,
                                                                       gameplay.self_position or gameplay.player_position)
                             else:

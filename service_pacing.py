@@ -46,6 +46,7 @@ class LandingTraffic:
     LOOT_HEIGHT = 750
     SETTLE_SECONDS = 5.
     MAX_SECONDS = 18.
+    DISTANT_RELEASE_SECONDS = 18.
     INTERVAL = .12
     WORLD_BATCH = 3
     NEAR_LOOT_BATCH = 5
@@ -107,3 +108,11 @@ class LandingTraffic:
         for _ in range(min(self.WORLD_BATCH-len(replies),len(pending))):
             replies.append(pending.popleft())
         return replies
+
+    def defer_distant(self, now, exited_at):
+        if exited_at is not None and now-exited_at>=90:
+            return False
+        touchdown = self.touched_at
+        if touchdown is None and self.done:
+            touchdown = self.approached_at + self.MAX_SECONDS
+        return touchdown is None or now-touchdown<self.DISTANT_RELEASE_SECONDS

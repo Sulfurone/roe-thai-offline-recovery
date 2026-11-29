@@ -185,7 +185,7 @@ class BotRoster:
         self.move_unseen(population,position,rng,now)
         return self.update_interest(position, now)
 
-    def update_interest(self, position, now):
+    def update_interest(self, position, now, *, radius=None, max_new=3):
         distances={uid:math.dist(actor['position'][:2],position[:2]) for uid,actor in self.actors.items()}
         allies = set(self.squads.members(self.squads.game.actor_uid)) if self.squads else set()
         removed=sorted(uid for uid in self.active if (not self.keep_loaded and distances[uid]>self.LEAVE_RANGE
@@ -200,9 +200,10 @@ class BotRoster:
             replies.append((0x605,struct.pack('>H',len(removed))+b''.join(struct.pack('>Q',uid) for uid in removed)))
         nearby=sorted((uid not in allies,dist,uid) for uid,dist in distances.items()
                       if uid not in self.active and self.vitals[uid].alive
-                      and (self.keep_loaded or uid in allies or dist<=self.ENTER_RANGE))
+                      and (uid in allies or (dist<=radius if radius is not None
+                                            else self.keep_loaded or dist<=self.ENTER_RANGE)))
         limit = self.count if self.keep_loaded else self.ACTIVE_LIMIT
-        for _,_,uid in nearby[:min(3,limit-len(self.active))]:
+        for _,_,uid in nearby[:min(max_new,limit-len(self.active))]:
             self.active.add(uid)
             actor=self.actors[uid]
             actor.update(created=now,retry=0)
@@ -264,13 +265,14 @@ class BotRoster:
         if replies and self.started is None:self.started=created
         return replies
 
-    def tick(self, population, now=None):
+    def tick(self, population, now=None, *, retry_limit=None):
         now = time.monotonic() if now is None else now
         if not self.actors or now < self.next_tick:
             return []
         self.next_tick = now + .5
         replies = []
         retried=False
+        retries_sent=0
         for uid, actor in self.active_actors():
             elapsed=max(0,now-actor.get('created',self.started))
             attempt=actor.get('retry',0)
@@ -279,9 +281,12 @@ class BotRoster:
                 gameplay=population.control.gameplay
                 retry=(self.same_team(uid,gameplay.actor_uid)
                        or math.dist(actor['position'][:2],gameplay.player_position[:2])<=self.LEAVE_RANGE)
+            if retry_limit is not None and retries_sent>=retry_limit:
+                retry=False
             if retry:
                 actor['retry']=attempt+1
                 retried=True
+                retries_sent+=1
                 if actor.get('airborne'):
                     actor['descent_needs_pose']=True
                 replies.extend(((0x565,struct.pack('>B3iBQ',1,*actor['position'],0,uid)),

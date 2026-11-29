@@ -32,6 +32,9 @@ class ServicePacingTests(unittest.TestCase):
         game.self_position=game.player_position=(100,100,6800)
         self.assertTrue(traffic.update(game,terrain,11))
         self.assertFalse(traffic.update(game,terrain,17))
+        self.assertTrue(traffic.defer_distant(17,1))
+        self.assertFalse(traffic.defer_distant(30,1))
+        self.assertFalse(LandingTraffic().defer_distant(100,1))
 
     def test_landing_world_batch_sends_nearest_ground_items_first(self):
         from types import SimpleNamespace

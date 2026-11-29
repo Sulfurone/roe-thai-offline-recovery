@@ -24,6 +24,32 @@ def roster(count):
 
 
 class BotDescentTests(unittest.TestCase):
+    def test_staged_interest_keeps_distant_bots_simulated_and_loads_them_one_at_a_time(self):
+        game=OfflineGameplay()
+        game.player_position=(120000,120000,6505)
+        bots=roster(6)
+        insertion=BotInsertion(WorldPopulation(ControlSession(game),Flat(),bots=bots))
+        insertion.anchors=[(.1,(120000,120000,75000))]
+        insertion.started=100
+        insertion.unplanned.clear()
+        insertion.staged=insertion.defer_distant=True
+        near=bots.FIRST_UID
+        for index,x in enumerate((120000,210000,280000)):
+            insertion.routes[near+index]=Descent((x,120000,8305),(x,120500,6505),100)
+        insertion.tick(100)
+        self.assertEqual(bots.active,{near})
+        self.assertEqual(len(bots.actors),3)
+        insertion.tick(102.25)
+        self.assertTrue(all(not actor['airborne'] for actor in bots.actors.values()))
+        self.assertEqual(bots.active,{near})
+        insertion.defer_distant=False
+        insertion.tick(103)
+        self.assertEqual(len(bots.active),2)
+        insertion.tick(103.2)
+        self.assertEqual(len(bots.active),2)
+        insertion.tick(103.5)
+        self.assertEqual(len(bots.active),3)
+
     def test_landing_quiet_period_defers_new_models_but_keeps_landing_pose(self):
         game=OfflineGameplay(vehicle_config=4,aircraft_continue_route=True,
                              aircraft_route_end=(409400,204800,75000),aircraft_route_speed=5000)

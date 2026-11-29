@@ -51,6 +51,8 @@ class BotInsertion:
     GLIDER_CUE_DELAY = .25
     NEARBY_RANGE = 25000
     DISTANT_UPDATE_INTERVAL = 1.
+    LANDING_INTEREST_RANGE = 30000
+    INTRODUCTION_INTERVAL = .45
 
     def __init__(self, population):
         self.population = population
@@ -68,6 +70,9 @@ class BotInsertion:
         self.next_allies_plan = 0.
         self.routes = {}
         self.anchors = None
+        self.staged = False
+        self.defer_distant = False
+        self.next_introduction_at = 0.
 
     def start(self):
         self.origin = self.game.route_origin
@@ -246,9 +251,17 @@ class BotInsertion:
                 del self.routes[uid]
         if quiet:
             return replies
-        replies.extend(self.bots.update_interest(self.game.player_position, now))
+        if not self.staged:
+            replies.extend(self.bots.update_interest(self.game.player_position,now))
+        elif now>=self.next_introduction_at:
+            radius=self.LANDING_INTEREST_RANGE if self.defer_distant else None
+            position=self.game.self_position or self.game.player_position
+            introduction=self.bots.update_interest(position,now,radius=radius,max_new=1)
+            if self.bots.active - spectators:
+                self.next_introduction_at=now+self.INTRODUCTION_INTERVAL
+            replies.extend(introduction)
         for uid in sorted(self.bots.active - spectators):
             if uid in self.routes and self.bots.actors[uid]['airborne']:
                 replies.extend(self.move_peer(uid, self.routes[uid], now, announce=True))
-        replies.extend(self.bots.tick(self.population, now))
+        replies.extend(self.bots.tick(self.population,now,retry_limit=1 if self.staged else None))
         return replies
