@@ -26,6 +26,7 @@ if (_catalog['version'] != 1 or len(POSITIONS) != 770
 CRATES = frozenset((2010000, 2010001))
 MATCH_CANCELLED = (0x6e2c, bytes(4))
 SOLO_UNREADY = (0x7038, bytes(8))
+TEAM_LEFT = (0x7022, bytes(8))
 
 
 def lobby_item_wire(item):
@@ -243,19 +244,21 @@ class NativeLobby:
             if not self.mode:
                 struct.pack_into('>I',team,0,1)
             replies = [(0x7030,bytes(team))]
-            if self.mode and not self.team_panel_sent:
-                # 701E opens/refreshes TeamMainPanel through EF1370. An
-                # initial cache-only 7030 can leave its controls inactive.
-                replies.append((0x701e,self.team_body()))
-                self.team_panel_sent=True
             if self.return_pending:
-                # A fresh team snapshot does not clear the native match UI.
-                # Cancel success clears its timer, then Ready(0) resets the
-                # player's local team-member state.
                 replies.append(MATCH_CANCELLED)
-                if self.member_count == 1:
+                if not self.mode:
+                    # 7030's no-team branch updates membership but skips
+                    # the lobby panel. 7022 restores its solo child state.
+                    replies.append(TEAM_LEFT)
+                elif self.member_count == 1:
                     replies.append(SOLO_UNREADY)
+                self.team_panel_sent = False
                 self.return_pending = False
+            if self.mode and not self.team_panel_sent:
+                # Refresh the team panel after clearing matchmaking and ready
+                # state. 701E restores the lobby child state through EF1370.
+                replies.append((0x701e,self.team_body()))
+                self.team_panel_sent = True
             if not self.inventory_sent:
                 replies.extend(self.inventory.snapshot())
                 self.inventory_sent = True
@@ -269,7 +272,7 @@ class NativeLobby:
             self.mode, self.in_team = mode, mode != 0
             self.save()
             if not mode:
-                return [(0x7022,bytes(8)),(0x702c,struct.pack('>II',0,0))]
+                return [TEAM_LEFT,(0x702c,struct.pack('>II',0,0))]
             if message == 0x701d:
                 return [(0x701e, self.team_body())]
             replies = [(0x702c, struct.pack('>II', 0, mode))]
@@ -282,7 +285,7 @@ class NativeLobby:
             self.in_team = False
             self.mode = 0
             self.save()
-            return [(0x7022, bytes(8))]
+            return [TEAM_LEFT]
         if message == 0x3e80:
             replies, changed = self.inventory.transfer(body)
             if replies:

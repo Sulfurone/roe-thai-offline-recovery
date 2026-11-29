@@ -763,6 +763,7 @@ class IngameSessionTests(unittest.TestCase):
                         self.assertEqual(receive()[0], 0x7030)
                         self.assertEqual(receive(), (0x6e2c, bytes(4)))
                         self.assertEqual(receive(), (0x7038, bytes(8)))
+                        self.assertEqual(receive()[0], 0x701e)
                         self.assertEqual(receive()[0], 0x5fb)
                         for _ in range(4):
                             self.assertEqual(receive()[0], 0x3e82)

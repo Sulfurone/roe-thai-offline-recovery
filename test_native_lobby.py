@@ -51,7 +51,8 @@ class NativeLobbyTests(unittest.TestCase):
         lobby.request_start(0x7037, struct.pack('>I', 1))
         lobby.return_to_lobby()
         replies = lobby.handle(0x702f, b'\0')
-        self.assertEqual(replies[:3], [(0x7030, lobby.team_body()), (0x6e2c, bytes(4)), (0x7038, bytes(8))])
+        self.assertEqual(replies[:4], [(0x7030, lobby.team_body()), (0x6e2c, bytes(4)),
+                                       (0x7038, bytes(8)), (0x701e, lobby.team_body())])
         self.assertEqual(lobby.handle(0x702f, b'\0'), [(0x7030, lobby.team_body())])
         self.assertEqual(lobby.request_start(0x7037, struct.pack('>I', 1)), 1)
 
@@ -357,6 +358,7 @@ class NativeLobbyTests(unittest.TestCase):
                             self.assertEqual(receive()[0], 0x7030)
                             self.assertEqual(receive(), (0x6e2c, bytes(4)))
                             self.assertEqual(receive(), (0x7038, bytes(8)))
+                            self.assertEqual(receive()[0], 0x701e)
                             self.assertEqual([receive()[0] for _ in range(5)], [0x5fb] + [0x3e82]*4)
                             send(0x0dcd, lobby_notice)
                             send(0x6e2b, b'\0')
@@ -373,6 +375,20 @@ class NativeLobbyTests(unittest.TestCase):
                             send(0x002a, struct.pack('>I3i', 1, 325800, 271700, 75000))
                             self.assertEqual(receive(), (0x05fb, expected))
                             self.assertEqual([receive()[0] for _ in range(3)], [0x656d, 0x6542, 0x6565])
+                            # Reproduce leaving an actual solo round. A
+                            # no-team snapshot alone leaves the mode UI stale.
+                            send(0x02dd, struct.pack('>QII', 2, 0, 0))
+                            send(0x702f, b'\0')
+                            snapshot_id, snapshot = receive()
+                            self.assertEqual(snapshot_id, 0x7030)
+                            self.assertNotEqual(struct.unpack_from('>I', snapshot)[0], 0)
+                            self.assertEqual(receive(), (0x6e2c, bytes(4)))
+                            self.assertEqual(receive(), (0x7022, bytes(8)))
+                            self.assertEqual([receive()[0] for _ in range(5)], [0x5fb] + [0x3e82] * 4)
+                            send(0x701d, struct.pack('>I', 1))
+                            team_id, team_state = receive()
+                            self.assertEqual(team_id, 0x701e)
+                            self.assertEqual(struct.unpack_from('>I', team_state, 12)[0], 1)
                         if not native_lobby:
                             self.assertEqual(profile.read_bytes(), initial_profile)
                         client.sendall(frame(13))
