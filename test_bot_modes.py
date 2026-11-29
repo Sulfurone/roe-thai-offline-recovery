@@ -98,6 +98,7 @@ class BotModeTests(unittest.TestCase):
         game,bots,ai,uid=setup()
         actor=bots.actors[uid]
         x,y,z=actor['position']
+        game.accept_self_position((x,y+10000,z),100)
         zone=SimpleNamespace(x=x+4000,y=y,radius=4500)
         bots.zones=SimpleNamespace(migration_target=lambda *_:zone)
         ai.tick(100)
@@ -109,6 +110,45 @@ class BotModeTests(unittest.TestCase):
         movement=next(body for message,body in replies if message==0x25)
         self.assertEqual(struct.unpack_from('>H',movement,8)[0],ai.RUN_SPEED)
         self.assertNotIn(0x11d4,[message for message,_ in replies])
+
+    def test_enemy_contact_interrupts_circle_migration_on_both_simulation_paths(self):
+        from test_bot_squads import setup as squad_setup
+        for detailed in (True,False):
+            with self.subTest(detailed=detailed):
+                game,bots,_,ai,_=squad_setup()
+                shooter=bots.FIRST_UID
+                rival=shooter+3
+                start=(120000,121000,6505)
+                game.seated=True
+                for uid,actor in bots.actors.items():
+                    actor['position']=(start if uid==shooter else
+                                       (140000+(uid-shooter)*7000,121000,6505))
+                if not detailed:
+                    bots.active.clear()
+                bots.zones=SimpleNamespace(migration_target=lambda *_:
+                                           SimpleNamespace(x=180000,y=121000,radius=4000))
+                ai.AIM_SECONDS=ai.AIM_ERROR_DEGREES=0
+                ai.tick(100)
+                ai.tick(100.25)
+                actor=bots.actors[shooter]
+                before=actor['position']
+                self.assertGreater(before[0],start[0])
+                # Revisit the hidden shooter first for each simulated perception sample.
+                bots.actors[rival]['position']=(before[0]+600,before[1],before[2])
+                ai.offscreen_cursor=0
+                ai.tick(100.5)
+                ai.offscreen_cursor=0
+                ai.tick(100.75)
+                self.assertEqual(actor['position'],before)
+                self.assertFalse(actor.get('zone_running'))
+                self.assertEqual(ai.brains[shooter].opponent,rival)
+                self.assertTrue(any(uid==shooter for _,uid,_ in ai.shots))
+                with patch.object(ai.visibility,'sight_clear',return_value=False):
+                    ai.shots.clear()
+                    ai.offscreen_cursor=0
+                    ai.tick(101)
+                self.assertTrue(actor['zone_running'])
+                self.assertGreater(actor['position'][0],before[0])
 
     def test_active_bot_prioritizes_the_circle_over_an_empty_gun_and_stale_player_position(self):
         game,bots,ai,uid=setup()
@@ -292,6 +332,26 @@ class BotModeTests(unittest.TestCase):
                 self.assertEqual(bots.actors[uid]['position'][1],y)
             else:
                 self.assertIsNone(brain.last_known)
+
+    def test_only_enemy_bot_gunfire_draws_a_bot_away_from_circle_migration(self):
+        from test_bot_squads import setup as squad_setup
+        game,bots,squads,ai,_=squad_setup()
+        uid,ally=squads.members(game.actor_uid)[1:3]
+        enemy=bots.FIRST_UID+3
+        point=bots.actors[uid]['position']
+        noise=(point[0],point[1]+2400,point[2]+150)
+        bots.zones=SimpleNamespace(migration_target=lambda *_:
+                                   SimpleNamespace(x=point[0]+10000,y=point[1],radius=4000))
+        game.seated=True
+        with patch.object(ai.visibility,'sight_clear',return_value=False):
+            ai.tick(100)
+            ai.hear_shot(noise,100.05,shooter=enemy)
+            ai.hear_shot(point,100.1,shooter=ally)
+            ai.hear_shot(point,100.15,shooter=uid)
+            ai.tick(100.25)
+        self.assertEqual(ai.brains[uid].last_known,noise)
+        self.assertEqual(ai.brains[uid].phase,'investigate')
+        self.assertFalse(bots.actors[uid].get('zone_running'))
 
     def test_aim_noise_is_bounded_and_does_not_adjust_during_reaction(self):
         g,bots,ai,uid=setup();ai.AIM_ERROR_DEGREES=1.2

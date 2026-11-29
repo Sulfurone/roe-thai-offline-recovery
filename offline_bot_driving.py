@@ -4,16 +4,21 @@ import math
 import struct
 
 from offline_vehicles import LAND_VEHICLES
+from offline_visibility import StaticVisibility
 
 
 DRIVE_MIN_DISTANCE = 4000
 DRIVE_MAX_SPEED = 1400
+CAR_HALF_WIDTH = 165
+CAR_CLEARANCE = 75
+CAR_LOOKAHEAD = 850
 
 
 def remote_car_motion(uid, tick, position, velocity, heading):
-    # 6575 applies a remote physics sample with velocity, angular velocity,
-    # and an XYZW orientation quaternion after the packed position fields.
-    rotation = (0., 0., math.sin(heading / 2), math.cos(heading / 2))
+    # The Thai land-vehicle models face local +Y. Navigation headings use +X
+    # as zero, so rotate the vehicle's forward axis onto the movement vector.
+    half_yaw = (heading - math.pi / 2) / 2
+    rotation = (0., 0., math.sin(half_yaw), math.cos(half_yaw))
     body = struct.pack('>QIB3iB6f3B4f', uid, tick, 0, *position, 0,
                        *velocity, 0., 0., 0., 0, 0, 0, *rotation)
     return 0x6575, body
@@ -70,19 +75,40 @@ class BotDriving:
         actor['position'] = end
         return [car.owner_sync(uid), car.board_notice(uid, seat=1)]
 
-    def destination_step(self, start, heading, distance, height_offset):
-        x, y, z = start
-        end_x = x + distance * math.cos(heading)
-        end_y = y + distance * math.sin(heading)
-        middle = self.terrain.height_at((x + end_x) / 2, (y + end_y) / 2)
-        floor = self.terrain.height_at(end_x, end_y)
-        if (middle is None or floor is None or not (math.isfinite(middle) and math.isfinite(floor))
-                or min(middle, floor) < 6500
-                or max(abs(middle + height_offset - z), abs(floor - middle)) > 25 + distance * .25):
-            return None
-        end = (round(end_x), round(end_y), round(floor + height_offset))
-        if not self.visibility.clear((x, y, z + 110), (*end[:2], end[2] + 110), padding=90):
-            return None
+    def destination_step(self, car_uid, start, heading, distance, lookahead, height_offset):
+        forward = (math.cos(heading), math.sin(heading))
+        side = (-forward[1], forward[0])
+        count = max(1, math.ceil(lookahead / 125))
+        margin = CAR_HALF_WIDTH - CAR_CLEARANCE
+        terrain_at = self.terrain.height_at
+        previous = start[2] - height_offset
+        end = None
+        samples = sorted({distance, *(lookahead * i / count for i in range(1, count + 1))})
+        last = 0
+        for length in samples:
+            x, y = (a + b * length for a, b in zip(start, forward))
+            heights = [terrain_at(x + side[0] * offset, y + side[1] * offset)
+                       for offset in (-CAR_HALF_WIDTH, 0, CAR_HALF_WIDTH)]
+            if any(height is None or not math.isfinite(height) or height < 6500 for height in heights):
+                return None
+            center = heights[1]
+            if abs(center - previous) > 15 + (length - last) * .35 or max(heights) - min(heights) > 100:
+                return None
+            ahead = (x, y, center + height_offset)
+            if length == distance:
+                end = tuple(map(round, ahead))
+            previous, last = center, length
+        for offset in (-margin, margin):
+            dx, dy = (value * offset for value in side)
+            ray_start = (start[0] + dx, start[1] + dy, start[2] + 100)
+            ray_end = (ahead[0] + dx, ahead[1] + dy, ahead[2] + 100)
+            if not self.visibility.clear(ray_start, ray_end, padding=CAR_CLEARANCE):
+                return None
+        for other in self.control.vehicles.values():
+            if other.vehicle_uid == car_uid or not other.vehicle_initialized:
+                continue
+            if StaticVisibility.distance_to_segment(other.vehicle_position, start, ahead) < 400:
+                return None
         return end
 
     def park(self, uid, car, trip, now, tick):
@@ -106,7 +132,7 @@ class BotDriving:
         return [remote_car_motion(trip.vehicle, tick, car.vehicle_position, (0., 0., 0.), trip.heading),
                 car.leave_notice(uid, seat=1, position=position), car.owner_sync(0)]
 
-    def tick(self, now, tick, enabled):
+    def tick(self, now, tick, enabled, should_dismount):
         replies = []
         for uid, trip in tuple(self.trips.items()):
             car = self.control.vehicles.get(trip.vehicle)
@@ -123,15 +149,18 @@ class BotDriving:
             start = car.vehicle_position
             dx, dy = (trip.destination[i] - start[i] for i in range(2))
             remaining = math.hypot(dx, dy)
-            if remaining <= 550:
+            if remaining <= 550 or should_dismount(uid, start):
                 replies.extend(self.park(uid, car, trip, now, tick))
                 continue
             desired = math.atan2(dy, dx)
             turn = max(-.65, min(.65, math.remainder(desired - trip.heading, math.tau)))
             speed = min(DRIVE_MAX_SPEED, trip.speed + 560 * elapsed, max(260, remaining - 450))
-            for offset in (0., .45, -.45, .95, -.95):
+            distance = speed * elapsed
+            lookahead = max(distance, min(CAR_LOOKAHEAD, remaining - 450))
+            for offset in (0., .38, -.38, .68, -.68):
                 heading = trip.heading + turn + offset
-                end = self.destination_step(start, heading, speed * elapsed, trip.height_offset)
+                end = self.destination_step(trip.vehicle, start, heading, distance, lookahead,
+                                            trip.height_offset)
                 if end is not None:
                     break
             if end is None:

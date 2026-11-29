@@ -21,6 +21,9 @@ from offline_inventory import Item, OfflineInventory
 from test_equipment_actions import part_request
 
 
+SCOPES = (40305, 40303, 40302, 40301)
+
+
 class Runtime:
     def __init__(self):
         self.c = NativeCodec()
@@ -32,7 +35,7 @@ class Runtime:
         defaults = json.loads((ROOT / 'private/gameplay-catalog/original-item-defaults.json').read_text(encoding='utf8'))
         for table in defaults['tables']:
             for row in table['rows']:
-                if row['dwStringID'] in (40305, 40303, 40201, 40403, 40351):
+                if row['dwStringID'] in (*SCOPES, 40201, 40403, 40351):
                     address = self.alloc(0x2d0)
                     self.put(address + 8, row['mCategory'], row['mSubCategory'])
                     self.rows[row['dwStringID']] = address
@@ -191,11 +194,11 @@ def main():
     gun = inventory.items[1, 1]
     inventory.weapon_magazines[gun.uid] = 19
     checks = []
-    for template in (40305, 40303, 40201, 40403):
+    for template in (*SCOPES, 40201, 40403):
         # Actual original class factory, constructors and hierarchy comparison.
         r.factories.clear()
         address = r.c.invoke(0xfe8740, 0, [template, 1])
-        expected = 'QSTelescope' if template in (40305, 40303) else 'QSAccessory'
+        expected = 'QSTelescope' if template in SCOPES else 'QSAccessory'
         expected_vtable = 0x25cebc8 if expected == 'QSTelescope' else 0x25ceb10
         if (r.factories != [expected] or r.c.read32(address) != expected_vtable
                 or r.c.read32(address + 0x20) != template):
@@ -213,7 +216,7 @@ def main():
     if not initial or r.c.read32(initial + 0x20) != 40351:
         raise ValueError('Native configured default scope was not installed')
     sequence = []
-    for template in (40305, 40303):
+    for template in SCOPES:
         inventory.items[2, 1] = Item(4, template, inventory.next_uid, 1)
         inventory.next_uid += 1
         replies = inventory.handle(part_request(0, 2, 1, gun.uid, 3, 2))
@@ -249,7 +252,7 @@ def main():
     r.consume(replies[0])
     restored = r.c.read32(r.slots + 8)
     if (not restored or r.c.read32(restored + 0x20) != 40351
-            or inventory.items[2, 2].template != 40303
+            or inventory.items[2, 2].template != SCOPES[-1]
             or r.c.invoke(0x1119180, r.gun, [2, 1]) != 0):
         raise ValueError('Detach did not restore/filter the configured default scope')
     # Negative control: a generic accessory cannot masquerade as a telescope
@@ -260,7 +263,10 @@ def main():
     r.c.invoke(0x1119b50, r.gun, [1])
     if r.visibility:
         raise ValueError('Native telescope RTTI accepted generic accessory')
-    if r.bag_updates != [dict(slot=1, template=0), dict(slot=1, template=40305), dict(slot=2, template=40303)]:
+    expected_bag_updates = [dict(slot=1, template=0)]
+    expected_bag_updates.extend(dict(slot=1, template=template) for template in SCOPES[:-1])
+    expected_bag_updates.append(dict(slot=2, template=SCOPES[-1]))
+    if r.bag_updates != expected_bag_updates:
         raise ValueError('Original delta callback did not route all changed bag rows')
     report = dict(passed=True, factory_checks=checks, native_bind_sequence=sequence,
                   detached=True, configured_default_restored=40351,

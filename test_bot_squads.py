@@ -7,7 +7,9 @@ from unittest.mock import patch
 from control_actions import ControlSession
 from offline_bot_ai import BotAI
 from offline_bot_descent import BotInsertion
+from offline_bot_driving import remote_car_motion
 from offline_bot_squads import BotSquads
+from offline_collision import rotate
 from offline_combat import BotCombat, Shot
 from offline_gameplay import OfflineGameplay
 from offline_population import WorldPopulation
@@ -36,6 +38,39 @@ def setup(count=7):
 
 
 class SquadTests(unittest.TestCase):
+    def test_rescue_interrupts_circle_run_and_resumes_it_after_revive(self):
+        for detailed in (True,False):
+            with self.subTest(detailed=detailed):
+                game,bots,squads,ai,_=setup()
+                uid,target,other=squads.members(game.actor_uid)[1:]
+                for enemy,actor in bots.actors.items():
+                    if not squads.same_team(uid,enemy):
+                        actor['position']=(160000,160000,6505)
+                game.seated=True
+                bots.zones=SimpleNamespace(migration_target=lambda *_:
+                                           SimpleNamespace(x=140000,y=121000,radius=4000))
+                ai.tick(100)
+                ai.tick(100.25)
+                actor=bots.actors[uid]
+                before=actor['position']
+                actor['zone_running']=True
+                bots.actors[target]['position']=(before[0]-180,before[1],before[2])
+                bots.actors[other]['position']=(before[0]+1800,before[1],before[2])
+                with patch('offline_vitals.time.monotonic',return_value=100.4):
+                    bots.damage(target,1000)
+                if not detailed:
+                    ai.detailed=set()
+                ai.tick(100.5)
+                self.assertEqual(squads.rescues[uid][:2],(target,100.5))
+                self.assertEqual(ai.brains[uid].phase,'reviving')
+                self.assertFalse(actor.get('zone_running'))
+                ai.tick(104)
+                self.assertEqual(actor['position'],before)
+                ai.tick(108.5)
+                self.assertGreater(bots.vitals[target].current,0)
+                self.assertTrue(actor['zone_running'])
+                self.assertGreater(actor['position'][0],before[0])
+
     def test_ai_uses_unoccupied_car_to_reach_circle_and_releases_it(self):
         game, bots, _, ai, population = setup()
         control = population.control
@@ -44,6 +79,7 @@ class SquadTests(unittest.TestCase):
         uid = bots.FIRST_UID
         for other in tuple(bots.active - {uid}):
             bots.active.remove(other)
+            bots.actors[other]['position'] = (100000, 100000, 6505)
         position = (120050, 121050, 6505)
         control.spawn_vehicle(position)
         car_uid, car = next(iter(control.vehicles.items()))
@@ -59,6 +95,10 @@ class SquadTests(unittest.TestCase):
         self.assertEqual(struct.unpack_from('>Q', motion)[0], car_uid)
         self.assertGreater(car.vehicle_position[0], position[0])
         self.assertEqual(car.vehicle_position, bots.actors[uid]['position'])
+        forward=rotate(struct.unpack_from('>4f',motion,len(motion)-16),(0,1,0))
+        velocity=struct.unpack_from('>3f',motion,26)[:2]
+        for axis in range(2):
+            self.assertAlmostEqual(forward[axis],velocity[axis]/math.hypot(*velocity),delta=.012)
         for step in range(2, 49):
             replies = dict(ai.tick(100 + step * .25))
             if 0x6544 in replies:
@@ -68,6 +108,38 @@ class SquadTests(unittest.TestCase):
         self.assertNotIn(car_uid, control.bot_drivers)
         self.assertNotIn('vehicle_config', bots.actors[uid])
         self.assertNotEqual(car.vehicle_position, bots.actors[uid]['position'])
+
+    def test_remote_car_model_faces_heading_in_all_four_directions(self):
+        for heading in (0,math.pi/2,math.pi,-math.pi/2):
+            with self.subTest(heading=heading):
+                _,body=remote_car_motion(1,1,(0,0,0),(0.,0.,0.),heading)
+                forward=rotate(struct.unpack_from('>4f',body,len(body)-16),(0,1,0))
+                for actual,expected in zip(forward,(math.cos(heading),math.sin(heading),0)):
+                    self.assertAlmostEqual(actual,expected,places=6)
+
+    def test_driver_checks_clearance_beyond_the_next_step_and_parks_at_a_wall(self):
+        game,bots,_,ai,population=setup()
+        uid=bots.FIRST_UID
+        control=population.control
+        control.vehicle_template=jeep_template()
+        control.exit_visibility=ai.visibility
+        start=bots.actors[uid]['position']
+        control.spawn_vehicle(start)
+        car_uid,car=next(iter(control.vehicles.items()))
+        destination=(start[0]+8000,start[1],start[2])
+        self.assertTrue(ai.driving.board(uid,car,destination,100))
+        obstacle=(start[0]+450,start[1]+150,start[2]+100,30)
+        ai.driving.visibility=StaticVisibility(population.terrain,[obstacle])
+        self.assertIsNone(ai.driving.destination_step(car_uid,start,0,40,850,5))
+        self.assertIsNotNone(ai.driving.destination_step(car_uid,start,0,40,200,5))
+        wall=[(start[0]+450,start[1]+y,start[2]+100,140) for y in range(-600,601,90)]
+        ai.driving.visibility=StaticVisibility(population.terrain,wall)
+        replies=dict(ai.driving.tick(100.25,10,True,lambda *_:False))
+        self.assertIn(0x6544,replies)
+        self.assertEqual(struct.unpack_from('>3f',replies[0x6575],26),(0.,0.,0.))
+        self.assertEqual(car.vehicle_position,start)
+        self.assertNotIn(car_uid,control.bot_drivers)
+        self.assertNotIn('vehicle_config',bots.actors[uid])
 
     def test_all_inserted_participants_load_early_and_allies_keep_their_models(self):
         game,bots,squads,_,population=setup(63)
