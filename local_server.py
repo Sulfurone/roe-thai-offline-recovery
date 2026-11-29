@@ -45,7 +45,7 @@ from service_pacing import ServiceCadence
 from service_log import ServiceLog, CaptureFile
 from service_position import BufferedPositionFeed
 from service_mailbox import BufferedMailbox
-from offline_lobby import DUO_MODE, MATCH_CANCELLED, NativeLobby, world_with_wardrobe
+from offline_lobby import MATCH_CANCELLED, NativeLobby, world_with_wardrobe
 
 
 WORLD_SEND_BATCH = 16
@@ -169,7 +169,7 @@ def main():
     parser.add_argument('--world-bot-ai',action='store_true',
                         help='Experimental local perception/chase/fire; requires explicit combat and static bounds')
     parser.add_argument('--world-bot-squads',action='store_true',
-                        help='Use the native lobby mode for solo, duo or four-person bot teams')
+                        help='Use the native lobby selection for solo or four-person bot teams')
     parser.add_argument('--world-bot-mode',choices=('target','patrol','combat'),default='combat',
                         help='Initial local bot mode; the native overlay can change it in-session')
     parser.add_argument('--world-throwable-combat',action='store_true',
@@ -804,10 +804,16 @@ def main():
                     control_session = ControlSession(gameplay, control_vehicle_body,
                         client_boarding=args.control_client_boarding,
                         exit_visibility=bot_visibility) if control or args.world_populate else None
-                    bots=BotRoster(bot_profile,args.world_bots) if bot_profile is not None else None
-                    if args.world_bot_squads and (lobby is None or lobby.mode != 0):
+                    squad_mode = args.world_bot_squads and (lobby is None or lobby.in_team)
+                    auto_fill = lobby is None or lobby.auto_fill
+                    bot_count = args.world_bots
+                    if squad_mode and not auto_fill:
+                        # Empty player slots leave the enemy four-player teams intact.
+                        bot_count = max(4, bot_count - 3)
+                    bots=BotRoster(bot_profile,bot_count) if bot_profile is not None else None
+                    if squad_mode:
                         from offline_bot_squads import BotSquads
-                        squads=BotSquads(gameplay,bots,size=2 if lobby is not None and lobby.mode==DUO_MODE else 4)
+                        squads=BotSquads(gameplay,bots,auto_fill=auto_fill)
                         if native_result_name is not None:squads.player_name=native_result_name
                         elif team_body is not None:
                             length=struct.unpack_from('>I',team_body,40)[0]

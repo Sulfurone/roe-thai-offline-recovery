@@ -24,8 +24,9 @@ if (_catalog['version'] != 1 or len(POSITIONS) != 770
                for template, slot in POSITIONS.items())):
     raise ValueError('Unknown Thai wardrobe catalogue')
 CRATES = frozenset((2010000, 2010001))
-# Native TeamConstants used by the lobby's team selector.
-DUO_MODE = 1
+# Native TeamConstants used by the lobby's team selector. The original
+# multiplayer entry also sends 1 to create a team before showing its tabs.
+LEGACY_DUO_MODE = 1
 SQUAD_MODE = 2
 MATCH_CANCELLED = (0x6e2c, bytes(4))
 SOLO_UNREADY = (0x7038, bytes(8))
@@ -166,6 +167,7 @@ class NativeLobby:
         self.template = bytes(team_body)
         self.state_file = Path(state_file) if state_file else None
         self.mode = SQUAD_MODE
+        self.auto_fill = True
         self.inventory = LobbyInventory()
         self.inventory_sent = False
         self.team_panel_sent = False
@@ -181,13 +183,21 @@ class NativeLobby:
     def team_body(self):
         body = bytearray(self.template)
         struct.pack_into('>I', body, 12, self.mode)
+        struct.pack_into('>I', body, 24, int(not self.auto_fill))
         return bytes(body)
 
     def load(self):
         state = json.loads(self.state_file.read_text(encoding='utf8'))
-        if not isinstance(state, dict) or set(state) != {'version', 'mode', 'items'} or state['version'] != 1:
+        if not isinstance(state, dict) or type(state.get('version')) is not int:
             raise ValueError('Unknown native lobby profile; preserved without rewriting')
-        if type(state['mode']) is not int or state['mode'] not in (0, DUO_MODE, SQUAD_MODE):
+        if state['version'] == 1 and set(state) == {'version', 'mode', 'items'}:
+            auto_fill = True
+        elif (state['version'] == 2 and set(state) == {'version', 'mode', 'items', 'auto_fill'}
+              and type(state['auto_fill']) is bool):
+            auto_fill = state['auto_fill']
+        else:
+            raise ValueError('Unknown native lobby profile; preserved without rewriting')
+        if type(state['mode']) is not int or state['mode'] not in (0, LEGACY_DUO_MODE, SQUAD_MODE):
             raise ValueError('Invalid saved lobby mode')
         if not isinstance(state['items'], list) or len(state['items']) > 1024:
             raise ValueError('Invalid saved wardrobe size')
@@ -205,13 +215,15 @@ class NativeLobby:
             items[container, slot] = item
             uids.add(uid)
             definitions.add(template)
-        self.mode, self.inventory.items = state['mode'], items
+        self.mode = SQUAD_MODE if state['mode'] == LEGACY_DUO_MODE else state['mode']
+        self.auto_fill = auto_fill
+        self.inventory.items = items
         self.inventory.unlock_all()
 
     def save(self):
         if self.state_file is None:
             return
-        state = dict(version=1, mode=self.mode, items=[
+        state = dict(version=2, mode=self.mode, auto_fill=self.auto_fill, items=[
             [container, slot, item.kind, item.template, item.uid, item.count]
             for (container, slot), item in sorted(self.inventory.items.items())])
         self.state_file.parent.mkdir(parents=True, exist_ok=True)
@@ -233,7 +245,7 @@ class NativeLobby:
             # In a one-member offline room there is nobody else to wait for.
             if mode != 1 or not self.in_team or self.member_count != 1:
                 return None
-        elif mode not in (1, self.mode + 1):
+        elif mode != self.mode + 1:
             return None
         self.start_requested = True
         self.team_panel_sent = True
@@ -281,8 +293,10 @@ class NativeLobby:
             return replies
         if message in (0x701d, 0x702b) and len(body) == 4:
             mode = struct.unpack('>I', body)[0]
-            if self.start_requested or mode not in (0, DUO_MODE, SQUAD_MODE):
+            if self.start_requested or mode not in (0, LEGACY_DUO_MODE, SQUAD_MODE):
                 return [(0x702c, struct.pack('>II', 1, self.mode))]
+            if mode == LEGACY_DUO_MODE:
+                mode = SQUAD_MODE
             was_in_team = self.in_team
             self.mode, self.in_team = mode, mode != 0
             self.save()
@@ -294,6 +308,15 @@ class NativeLobby:
             if not was_in_team:
                 replies.append((0x701e,self.team_body()))
             return replies
+        if message == 0x702d and len(body) == 4:
+            # The native toggle carries 0 for checked and 1 for unchecked.
+            disabled = struct.unpack('>I', body)[0]
+            if self.in_team and not self.start_requested and disabled in (0, 1):
+                self.auto_fill = disabled == 0
+                self.save()
+            return [(0x702e, struct.pack('>II', 0, int(not self.auto_fill)))]
+        if message == 0x6e29 and body == struct.pack('>I', LEGACY_DUO_MODE + 1) and not self.start_requested:
+            return [MATCH_CANCELLED]
         if message == 0x7021 and len(body) == 1:
             if self.start_requested:
                 return [(0x7022,struct.pack('>II',1,0))]

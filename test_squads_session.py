@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 import local_server
-from offline_bots import POSITION_MARKER
+from offline_bots import BotRoster, POSITION_MARKER
 from test_control_panel import jeep_template
 from test_native_lobby import team_template
 from tpdu import decrypt,encrypt,frame,read_frame
@@ -21,14 +21,15 @@ from tpdu import decrypt,encrypt,frame,read_frame
 
 class SquadSessionTests(unittest.TestCase):
     def test_squad_startup_and_teammate_hp_use_the_real_encrypted_stream(self):
-        self.check_team_startup(mode=None, size=4)
+        self.check_team_startup(native_lobby=False, auto_fill=True)
 
-    def test_native_team_selection_sets_the_number_of_teammates(self):
-        for mode, size in ((1, 2), (2, 4)):
-            with self.subTest(mode=mode):
-                self.check_team_startup(mode=mode, size=size)
+    def test_native_team_fill_controls_the_number_of_teammates(self):
+        for auto_fill in (True, False):
+            with self.subTest(auto_fill=auto_fill):
+                self.check_team_startup(native_lobby=True, auto_fill=auto_fill)
 
-    def check_team_startup(self, *, mode, size):
+    def check_team_startup(self, *, native_lobby, auto_fill):
+        size = 4 if auto_fill else 1
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary)
             terrain=root/'surface.repx'
@@ -54,7 +55,7 @@ class SquadSessionTests(unittest.TestCase):
                   '--world-bots','7','--world-bot-profile',str(profile),'--world-bot-combat',
                   '--world-bot-ai','--world-bot-squads','--world-bot-occlusion',str(occlusion),
                   '--push-after-load-success',f'0x1234:{ready}']
-            if mode is not None:
+            if native_lobby:
                 team = root/'team.bin'
                 team.write_bytes(team_template())
                 argv.extend(['--native-lobby', '--team-body-file', str(team),
@@ -88,13 +89,16 @@ class SquadSessionTests(unittest.TestCase):
                             _,_,cipher,*_=read_frame(client)
                             packet=decrypt(cipher,bytes(16))
                             return struct.unpack_from('>H',packet,4)[0], packet[10:]
-                        if mode is None:
+                        if not native_lobby:
                             send(0xdcd,bytes(4));send(0xdcd,bytes(4))
                         else:
                             send(0x0dcd,bytes(4))  # Lobby scene.
-                            send(0x702b,struct.pack('>I',mode))
-                            self.assertEqual(receive(),(0x702c,struct.pack('>II',0,mode)))
-                            send(0x6e29,struct.pack('>I',mode+1))
+                            send(0x702b,struct.pack('>I',1))  # Legacy duo tab.
+                            self.assertEqual(receive(),(0x702c,struct.pack('>II',0,2)))
+                            fill_flag = struct.pack('>I',int(not auto_fill))
+                            send(0x702d,fill_flag)
+                            self.assertEqual(receive(),(0x702e,bytes(4)+fill_flag))
+                            send(0x6e29,struct.pack('>I',3))
                             self.assertEqual(receive(),(0x0dcf,ready.read_bytes()))
                             send(0x0dcd,struct.pack('>I',1))  # Match scene.
                         send(0x2a,struct.pack('>I3i',1,325800,271700,6505))
@@ -106,7 +110,7 @@ class SquadSessionTests(unittest.TestCase):
                                 snapshot=body;break
                         self.assertIsNotNone(snapshot)
                         self.assertEqual(struct.unpack_from('>I',snapshot)[0],size)
-                        player_name=b'Player\0' if mode is None else b'Test\0'
+                        player_name=b'Test\0' if native_lobby else b'Player\0'
                         self.assertEqual(snapshot[16:16+len(player_name)],player_name)
                         offset=4;members=[]
                         for _ in range(size):
@@ -116,7 +120,7 @@ class SquadSessionTests(unittest.TestCase):
                             offset+=65
                         self.assertEqual(len(set(members)),size)
                         self.assertEqual(struct.unpack_from('>Q',snapshot,len(snapshot)-8)[0],1)
-                        target=struct.pack('>Q',members[1])
+                        target=struct.pack('>Q',BotRoster.FIRST_UID)
                         for mid,response_id,expected in ((0xd64,0xd65,struct.pack('>II',8,1)),
                                                          (0xd66,0xd67,target)):
                             send(mid,target)
@@ -136,7 +140,7 @@ class SquadSessionTests(unittest.TestCase):
                 if not errors.empty():raise errors.get()
             events=[json.loads(line) for line in output.getvalue().splitlines()]
             allocation=[event for event in events if event['event']=='bot_squads_ready'][-1]
-            self.assertEqual(allocation['teams'],8//size)
+            self.assertEqual(allocation['teams'],2)
             self.assertEqual(len(allocation['allies']),size-1)
 
 

@@ -11,12 +11,12 @@ class BotSquads:
     SIZE = 4
     CONTACT_SECONDS = 8.
 
-    def __init__(self, game, bots, *, size=4):
+    def __init__(self, game, bots, *, size=4, auto_fill=True):
         if size not in (2,4):raise ValueError('Unsupported squad size')
         self.SIZE=size
-        self.ally_count=size-1
+        self.ally_count=size-1 if auto_fill else 0
         if bots.count < self.ally_count or (bots.count - self.ally_count) % self.SIZE:
-            raise ValueError('Squads require three allies and complete enemy teams of four')
+            raise ValueError('Roster must contain complete opposing squads')
         self.game, self.bots = game, bots
         self.teams = {game.actor_uid: 1}
         for index in range(bots.count):
