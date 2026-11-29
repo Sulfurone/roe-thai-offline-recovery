@@ -42,6 +42,9 @@ class BotInsertion:
         self.population = population
         self.game = population.control.gameplay
         self.bots = population.bots
+        # Announce every participant during insertion. Retaining their native
+        # actors prevents later interest entry from looking like a late spawn.
+        self.bots.keep_loaded = True
         self.rng = random.Random(f'{population.seed}:bot-drops')
         self.unplanned = deque((index, 0) for index in range(self.bots.count))
         self.squads = self.bots.squads
@@ -98,17 +101,21 @@ class BotInsertion:
             if self.squads:self.group_drops[group]=(launch,landing,jump_at)
 
     def nearby_landing(self, anchor, slot):
-        for attempt in range(16):
+        walkable = getattr(self.population.terrain, 'peer_walkable', self.population.terrain.height_at)
+        for attempt in range(64):
             angle=math.tau*(slot/4+attempt/16)
-            distance=500+100*(attempt//4)
+            distance=500+250*(attempt//8)
             x,y=round(anchor[0]+distance*math.cos(angle)),round(anchor[1]+distance*math.sin(angle))
-            height=self.population.terrain.height_at(x,y)
+            height=walkable(x,y)
             if height is None or not math.isfinite(height) or height<6499.99:continue
             point=(x,y,round(height)+5)
             if abs(point[2]-anchor[2])>1000:continue
             sight=self.population.peer_visibility
             if sight is None or sight.walk(point,point) is not None:return point
-        return None
+        # Larger compounds may cover the entire close formation. Use the
+        # normal collision-screened outdoor placement search in that case.
+        return self.population.choose_spot(anchor,self.rng,peer=True,
+            accept=lambda point: abs(point[2]-anchor[2])<=1000)
 
     def plan_allies(self, now):
         exited=self.game.aircraft_exit_at
@@ -126,6 +133,11 @@ class BotInsertion:
             landing=self.nearby_landing(ground,slot+1)
             if landing is None:continue
             old=self.routes.get(uid)
+            # Keep the validated landing once the canopy is low. Rebuilding
+            # its full descent every half-second can move a nearly landed
+            # teammate through a hill or building as the player moves.
+            if old and (old.sample(now)[1] == 'landed' or old.sample(now)[0][2]-old.landing[2]<3000):
+                continue
             launch=old.start if old else self.aircraft_at(min(1,max(0,(exited-self.started)/self.duration)))
             self.routes[uid]=Descent(launch,landing,exited+slot*.15)
 
@@ -191,6 +203,7 @@ class BotInsertion:
                 replies.extend(self.move_peer(uid, descent, now))
             actor.update(position=position, airborne=not landed, descent_phase=phase)
             if landed:
+                actor['origin'] = position
                 actor['landed_at'] = now
                 del self.routes[uid]
         replies.extend(self.bots.update_interest(self.game.player_position, now))

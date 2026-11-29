@@ -63,13 +63,13 @@ class BlastCombat:
         targets=[]
         # An in-flight grenade can still affect bots after its thrower dies.
         # Stale self position and vehicle occupants need separate handling.
-        if (g.actor_ready and g.vitals.current and not g.seated
+        if (g.actor_ready and g.vitals.alive and not g.seated
                 and (not g.require_self_position_for_drop or g.has_fresh_self_position(now))):
             targets.append((g.actor_uid,g.player_position,g.vitals,True))
         if self.bots is not None:
             active_actors=getattr(self.bots,'active_actors',self.bots.actors.items)
             targets.extend((uid,actor['position'],self.bots.vitals[uid],False)
-                           for uid,actor in active_actors() if self.bots.vitals[uid].current)
+                           for uid,actor in active_actors() if self.bots.vitals[uid].alive)
         replies=[]
         for uid,feet,hp,own in targets:
             amount=self.damage_at(position,feet)
@@ -79,9 +79,13 @@ class BlastCombat:
                 replies.extend(self.bots.damage(uid,amount,killer=g.actor_uid,weapon=event['template']))
                 applied=before-hp.current
             else:
+                was_downed=hp.downed
                 applied=hp.damage(amount)
                 replies.append(hp.packet(uid))
-                if not hp.current:
+                squads=getattr(self.bots,'squads',None)
+                if hp.downed and not was_downed and squads is not None:
+                    replies.extend(squads.knock_notice(uid,g.actor_uid,event['template']))
+                if not hp.alive:
                     replies.append(death_packet(uid))
                     if own:g.medicine.cancel()
             self.events.append(dict(action='blast_hit',serial=serial,target_uid=uid,

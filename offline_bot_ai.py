@@ -139,6 +139,7 @@ class BotAI:
         if mode not in self.MODES:raise ValueError('Unknown bot mode')
         self.game,self.bots,self.population,self.visibility=game,bots,population,visibility
         self.squads=bots.squads
+        if self.squads:self.squads.visibility=visibility
         self.squad_move_at=0.
         self.squad_move_cursor=0
         self.mode=mode
@@ -385,7 +386,7 @@ class BotAI:
     def damage_player(self,uid,impact):
         if self.bots.same_team(uid,self.game.actor_uid):return []
         g=self.game
-        if not g.vitals.current:return []
+        if not g.vitals.alive:return []
         region=local_region(impact,g.player_position)
         previous=dict(g.inventory.items) if g.inventory is not None else None
         armour=absorb_bullet(g.inventory,self.DAMAGE,region)
@@ -394,14 +395,18 @@ class BotAI:
             except (OSError,ValueError):
                 g.inventory.items=previous
                 raise
+        was_downed=g.vitals.downed
         applied=g.vitals.damage(armour.damage)
         if not applied:return []
         replies=([g.inventory.delta([(1,armour.slot)])] if armour.absorbed else [])
         replies.extend([g.vitals.packet(g.actor_uid),hit_feedback(uid,g.actor_uid,
-            tuple(round(v-p) for v,p in zip(impact,g.player_position)),2,applied,not g.vitals.current)]
+            tuple(round(v-p) for v,p in zip(impact,g.player_position)),2,applied,not g.vitals.alive)]
         )
         if not g.vitals.current:
             g.medicine.pending=None
+        if g.vitals.downed and not was_downed and self.squads:
+            replies.extend(self.squads.knock_notice(g.actor_uid,uid,WEAPON_TEMPLATE))
+        if not g.vitals.alive:
             replies.append(death_packet(g.actor_uid))
         self.events.append(dict(action='player_hit',shooter_uid=uid,damage=applied,
                                 local_region=region,armour_absorbed=armour.absorbed,
@@ -660,6 +665,23 @@ class BotAI:
                 replies.extend(packet for packet in packets if packet[0] not in (0x25,0x30))
         return replies
 
+    def rescue_teammate(self, brain, now, dt):
+        if self.squads is None or self.mode!='combat':return None
+        target=self.squads.rescue_target(brain.uid)
+        if target is None:return None
+        brain.heal_at=0
+        brain.opponent=None
+        brain.target=None
+        replies=self.stop(brain)
+        if self.squads.start_rescue(brain.uid,target,now):
+            brain.phase='reviving'
+            replies.extend(self.stop_walking(brain.uid,crouch=True))
+        else:
+            brain.phase='rescue_squad'
+            replies.extend(self.walk_towards(brain.uid,self.squads.position(target),dt,
+                                           speed=self.RUN_SPEED,arrival=180))
+        return replies
+
     def zone_destination(self, actor, now):
         if self.bots.zones is None:return None
         point=actor['position']
@@ -755,7 +777,11 @@ class BotAI:
             if not self.bots.vitals[uid].current:
                 brain.heal_at=0
                 replies.extend(self.stop(brain))
-                brain.phase='dead'
+                brain.phase='downed' if self.bots.vitals[uid].downed else 'dead'
+                continue
+            rescue=self.rescue_teammate(brain,now,dt)
+            if rescue is not None:
+                replies.extend(rescue)
                 continue
             if brain.firing is not None and (now>=brain.stop_at or not (active or can_fight_rivals)
                                              or self.mode!='combat'):

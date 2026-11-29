@@ -38,7 +38,8 @@ def bot_hint(state):
             'search':'搜索','investigate':'查看枪声','zone_run':'跑向安全区',
             'aim':'瞄准','chase':'追击','cooldown':'射击间隔','reload':'换弹','empty':'弹尽','dead':'已死亡',
             'loot':'搜补物资','heal':'使用药品','seek_cover':'寻找掩体',
-            'follow_squad':'跟随队伍','squad_search':'配合队友搜索','zone_hold':'安全区内等待队伍'}
+            'follow_squad':'跟随队伍','squad_search':'配合队友搜索','zone_hold':'安全区内等待队伍',
+            'downed':'已击倒，等待救援','rescue_squad':'靠近倒地队友','reviving':'正在扶起队友'}
     modes={'target':'静止练习靶','patrol':'巡逻（不反击）','combat':'对战'}
     result='当前模式：'+modes.get(state.get('bot_mode'),'等待同步')
     try:

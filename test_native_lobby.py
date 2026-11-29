@@ -102,11 +102,26 @@ class NativeLobbyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path=Path(folder)/'lobby.json'
             lobby=NativeLobby(team_template(),path)
-            self.assertEqual(lobby.handle(0x702b,bytes(4)),[(0x702c,bytes(8))])
+            self.assertEqual(lobby.handle(0x702b,bytes(4)),[(0x7022,bytes(8)),(0x702c,bytes(8))])
             restored=NativeLobby(team_template(),path)
             self.assertEqual(restored.mode,0)
             self.assertEqual(struct.unpack_from('>I',restored.team_body(),12)[0],0)
             self.assertEqual(restored.request_start(0x6e29,struct.pack('>I',1)),1)
+
+    def test_leaving_team_remains_solo_on_refresh_and_can_rejoin_quad(self):
+        lobby=NativeLobby(team_template())
+        lobby.handle(0x7021,b'\0')
+        self.assertEqual(lobby.mode,0)
+        self.assertFalse(lobby.in_team)
+        response=lobby.handle(0x702f,b'\0')[0]
+        self.assertEqual(response[0],0x7030)
+        self.assertEqual(struct.unpack_from('>I',response[1])[0],1)
+        self.assertEqual(len(response[1]),len(lobby.team_body()))
+        replies=lobby.handle(0x702b,struct.pack('>I',1))
+        self.assertEqual([mid for mid,_ in replies],[0x702c,0x701e])
+        self.assertTrue(lobby.in_team)
+        self.assertEqual(lobby.mode,1)
+        self.assertEqual(struct.unpack_from('>I',lobby.handle(0x702f,b'\0')[0][1])[0],0)
 
     def test_create_and_leave_use_original_response_ids(self):
         lobby = NativeLobby(team_template())
@@ -116,8 +131,8 @@ class NativeLobbyTests(unittest.TestCase):
     def test_lobby_inventory_bootstrap_is_sent_once(self):
         lobby = NativeLobby(team_template())
         first = lobby.handle(0x702f, b'\0')
-        self.assertEqual([mid for mid, _ in first], [0x7030, 0x5fb] + [0x3e82]*4)
-        self.assertEqual(first[1][1][-1], 0)
+        self.assertEqual([mid for mid, _ in first], [0x7030, 0x701e, 0x5fb] + [0x3e82]*4)
+        self.assertEqual(first[2][1][-1], 0)
         self.assertEqual([mid for mid, _ in lobby.handle(0x702f, b'\0')], [0x7030])
         self.assertFalse(lobby.start_requested)
 
@@ -297,6 +312,7 @@ class NativeLobbyTests(unittest.TestCase):
                         send(0x702f, b'\0')
                         self.assertEqual(receive()[0], 0x7030)
                         if native_lobby:
+                            self.assertEqual(receive()[0], 0x701e)
                             self.assertEqual(receive()[0], 0x5fb)
                             for _ in range(4):
                                 self.assertEqual(receive()[0], 0x3e82)
@@ -346,6 +362,7 @@ class NativeLobbyTests(unittest.TestCase):
                             send(0x6e2b, b'\0')
                             self.assertEqual(receive(), (0x6e2c, bytes(4)))
                             send(0x702b,bytes(4))
+                            self.assertEqual(receive(),(0x7022,bytes(8)))
                             self.assertEqual(receive(),(0x702c,bytes(8)))
                             send(0x6e29, struct.pack('>I', 1))
                             self.assertEqual(receive(), (0x1234, push.read_bytes()))

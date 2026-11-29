@@ -90,6 +90,21 @@ class SquadSessionTests(unittest.TestCase):
                             offset+=65
                         self.assertEqual(len(set(members)),4)
                         self.assertEqual(struct.unpack_from('>Q',snapshot,len(snapshot)-8)[0],1)
+                        target=struct.pack('>Q',members[1])
+                        for mid,response_id,expected in ((0xd64,0xd65,struct.pack('>II',8,1)),
+                                                         (0xd66,0xd67,target)):
+                            send(mid,target)
+                            deadline=time.monotonic()+3
+                            response=None
+                            while time.monotonic()<deadline:
+                                _,_,cipher,*_=read_frame(client)
+                                packet=decrypt(cipher,bytes(16))
+                                if struct.unpack_from('>H',packet,4)[0]==response_id:
+                                    response=packet[10:]
+                                    break
+                            # A healthy teammate cannot be revived. Both
+                            # original request IDs must reach the squad adapter.
+                            self.assertEqual(response,expected)
                         client.sendall(frame(13))
                 finally:worker.join(4)
                 self.assertFalse(worker.is_alive())

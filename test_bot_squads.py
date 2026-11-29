@@ -34,6 +34,66 @@ def setup(count=7):
 
 
 class SquadTests(unittest.TestCase):
+    def test_all_inserted_participants_load_early_and_allies_keep_their_models(self):
+        game,bots,squads,_,population=setup(63)
+        bots.keep_loaded=True
+        game.player_position=(200,200,6505)
+        for step in range(21):bots.update_interest(game.player_position,100+step*.2)
+        self.assertEqual(len(bots.active),63)
+        self.assertTrue(set(squads.members(game.actor_uid)[1:]).issubset(bots.active))
+        game.player_position=(400000,400000,6505)
+        self.assertFalse(any(mid==0x605 for mid,_ in bots.update_interest(game.player_position,110)))
+        self.assertEqual(len(bots.active),63)
+
+    def test_ally_landing_avoids_compound_and_stays_fixed_near_touchdown(self):
+        class Compound(Flat):
+            def peer_walkable(self,x,y):
+                return None if x<121000 else 6500
+        game=OfflineGameplay(vehicle_config=4,aircraft_continue_route=True,
+                             aircraft_route_end=(409400,204800,75000),aircraft_route_speed=5000)
+        bots=roster(63);BotSquads(game,bots)
+        population=WorldPopulation(ControlSession(game),Compound(),bots=bots)
+        insertion=population.insertion
+        landing=insertion.nearby_landing((120000,120000,6505),1)
+        self.assertIsNotNone(landing)
+        self.assertGreaterEqual(landing[0],121000)
+        self.assertEqual(landing[2],6505)
+        game.route_origin=(200,204800,75000);game.route_started=100
+        insertion.start()
+        game.aircraft_exit_at=112;game.player_position=(120000,120000,6505)
+        insertion.plan_allies(112)
+        original=insertion.routes[bots.FIRST_UID]
+        game.player_position=(150000,150000,6505)
+        insertion.plan_allies(150)
+        self.assertEqual(insertion.routes[bots.FIRST_UID],original)
+
+    def test_opening_flight_keeps_v12_map_path_until_manual_jump(self):
+        game,bots,_,_,_=setup()
+        game.vehicle_config=4
+        squads=BotSquads(game,bots)
+        # The first position arrives before automatic boarding. Do not
+        # cache the self row in that interval, or during the flight itself.
+        self.assertEqual(squads.tick(100),[])
+        self.assertEqual(squads.next_snapshot,0)
+        game.board(now=102)
+        self.assertEqual(squads.tick(102),[])
+        self.assertEqual(squads.tick(130),[])
+        with patch('offline_gameplay.time.monotonic',return_value=131):
+            replies=game.handle(0x6566,b'\0')
+        self.assertIn(0x6544,[mid for mid,_ in replies])
+        self.assertEqual([mid for mid,_ in squads.tick(131)],[0xd70])
+        self.assertEqual(squads.tick(131.1),[])
+        self.assertEqual([mid for mid,_ in squads.tick(131.5)],[0xd70])
+
+    def test_automatic_aircraft_exit_also_enables_team_snapshots(self):
+        game,bots,_,_,_=setup()
+        game.vehicle_config=4;game.auto_exit_after=5
+        squads=BotSquads(game,bots)
+        game.board(now=100)
+        self.assertEqual(squads.tick(104),[])
+        self.assertIn(0x6544,[mid for mid,_ in game.tick(105)])
+        self.assertEqual([mid for mid,_ in squads.tick(105)],[0xd70])
+
     def test_native_map_preserves_the_live_aircraft_state_and_position(self):
         game,bots,squads,_,_=setup()
         game.seated=True;game.vehicle_config=4

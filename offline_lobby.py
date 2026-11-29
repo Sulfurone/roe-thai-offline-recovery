@@ -164,12 +164,14 @@ class NativeLobby:
         self.mode = 1  # original start handler only sends for 1 (quad) / 2 (duo)
         self.inventory = LobbyInventory()
         self.inventory_sent = False
+        self.team_panel_sent = False
         self.start_requested = False
         self.return_pending = False
         self.in_team = True
         self.member_count = struct.unpack_from('>I', team_body, 28)[0]
         if self.state_file and self.state_file.exists():
             self.load()
+        self.in_team = self.mode != 0
 
     def team_body(self):
         body = bytearray(self.template)
@@ -229,12 +231,23 @@ class NativeLobby:
         elif mode not in (1, self.mode + 1):
             return None
         self.start_requested = True
+        self.team_panel_sent = True
         return mode
 
     def handle(self, message, body):
         """Return None for unrelated game traffic, a list for consumed requests."""
         if message == 0x702f and len(body) == 1:
-            replies = [(0x7030, self.team_body())]
+            # A successful team snapshot always puts the client in team mode.
+            # The original no-team branch accepts a nonzero result DWORD.
+            team = bytearray(self.team_body())
+            if not self.mode:
+                struct.pack_into('>I',team,0,1)
+            replies = [(0x7030,bytes(team))]
+            if self.mode and not self.team_panel_sent:
+                # 701E opens/refreshes TeamMainPanel through EF1370. An
+                # initial cache-only 7030 can leave its controls inactive.
+                replies.append((0x701e,self.team_body()))
+                self.team_panel_sent=True
             if self.return_pending:
                 # A fresh team snapshot does not clear the native match UI.
                 # Cancel success clears its timer, then Ready(0) resets the
@@ -246,18 +259,29 @@ class NativeLobby:
             if not self.inventory_sent:
                 replies.extend(self.inventory.snapshot())
                 self.inventory_sent = True
-            self.in_team = True
+            self.in_team = self.mode != 0
             return replies
         if message in (0x701d, 0x702b) and len(body) == 4:
             mode = struct.unpack('>I', body)[0]
             if self.start_requested or mode not in (0, 1, 2):
                 return [(0x702c, struct.pack('>II', 1, self.mode))]
-            self.mode, self.in_team = mode, True
+            was_in_team = self.in_team
+            self.mode, self.in_team = mode, mode != 0
             self.save()
-            return [(0x701e, self.team_body())] if message == 0x701d else [
-                (0x702c, struct.pack('>II', 0, mode))]
+            if not mode:
+                return [(0x7022,bytes(8)),(0x702c,struct.pack('>II',0,0))]
+            if message == 0x701d:
+                return [(0x701e, self.team_body())]
+            replies = [(0x702c, struct.pack('>II', 0, mode))]
+            if not was_in_team:
+                replies.append((0x701e,self.team_body()))
+            return replies
         if message == 0x7021 and len(body) == 1:
+            if self.start_requested:
+                return [(0x7022,struct.pack('>II',1,0))]
             self.in_team = False
+            self.mode = 0
+            self.save()
             return [(0x7022, bytes(8))]
         if message == 0x3e80:
             replies, changed = self.inventory.transfer(body)

@@ -35,19 +35,24 @@ class ZoneDamage:
         def outside(pos):return radius==0 or math.hypot(pos[0]-x,pos[1]-y)>radius
         replies=[];g=self.game
         in_car=g.seated and self.control is not None and self.control.active_vehicle is not None
-        fresh=(g.actor_ready and g.vitals.current and
+        fresh=(g.actor_ready and g.vitals.alive and
                (in_car or not g.require_self_position_for_drop or g.has_fresh_self_position(now)))
         if fresh and outside(g.player_position):
+            was_downed=g.vitals.downed
             amount=g.vitals.damage(amount_per_tick)
             if amount:
                 replies.append(g.vitals.packet(g.actor_uid))
                 if not g.vitals.current:
                     g.medicine.pending=None
+                squads=getattr(self.bots,'squads',None)
+                if g.vitals.downed and not was_downed and squads is not None:
+                    replies.extend(squads.knock_notice(g.actor_uid,None,0))
+                if not g.vitals.alive:
                     replies.append(death_packet(g.actor_uid))
                 self.events.append(dict(uid=g.actor_uid,damage=amount,current=g.vitals.current))
         if self.bots is not None:
             for uid,actor in self.bots.actors.items():
-                if (not actor.get('airborne') and self.bots.vitals[uid].current
+                if (not actor.get('airborne') and self.bots.vitals[uid].alive
                         and outside(actor['position'])):
                     before=self.bots.vitals[uid].current
                     replies.extend(self.bots.damage(uid,amount_per_tick,weapon=0))

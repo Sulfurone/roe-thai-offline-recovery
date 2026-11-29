@@ -65,6 +65,7 @@ class BotRoster:
         self.actors = {}
         self.vitals = {self.FIRST_UID+i:Vitals() for i in range(count)} if self.streamed else {}
         self.active = set()
+        self.keep_loaded = False
         self.placement_anchors = None
         self.next_tick = 0
         self.started = None
@@ -185,7 +186,9 @@ class BotRoster:
 
     def update_interest(self, position, now):
         distances={uid:math.dist(actor['position'][:2],position[:2]) for uid,actor in self.actors.items()}
-        removed=sorted(uid for uid in self.active if distances[uid]>self.LEAVE_RANGE
+        allies = set(self.squads.members(self.squads.game.actor_uid)) if self.squads else set()
+        removed=sorted(uid for uid in self.active if (not self.keep_loaded and distances[uid]>self.LEAVE_RANGE
+                       and uid not in allies)
                        or now>=self.actors[uid].get('retire_at',math.inf))
         replies=[]
         if removed:
@@ -194,9 +197,11 @@ class BotRoster:
                 self.actors[uid].pop('walking',None)
             # Native interest removal takes a short count and a UID list.
             replies.append((0x605,struct.pack('>H',len(removed))+b''.join(struct.pack('>Q',uid) for uid in removed)))
-        nearby=sorted((dist,uid) for uid,dist in distances.items()
-                      if uid not in self.active and self.vitals[uid].current and dist<=self.ENTER_RANGE)
-        for _,uid in nearby[:min(3,self.ACTIVE_LIMIT-len(self.active))]:
+        nearby=sorted((uid not in allies,dist,uid) for uid,dist in distances.items()
+                      if uid not in self.active and self.vitals[uid].alive
+                      and (self.keep_loaded or uid in allies or dist<=self.ENTER_RANGE))
+        limit = self.count if self.keep_loaded else self.ACTIVE_LIMIT
+        for _,_,uid in nearby[:min(3,limit-len(self.active))]:
             self.active.add(uid)
             actor=self.actors[uid]
             actor.update(created=now,retry=0)
@@ -207,19 +212,32 @@ class BotRoster:
     def life_packets(self,uid):
         from offline_combat import death_packet
         hp=self.vitals[uid]
-        return [hp.packet(uid)]+([death_packet(uid)] if not hp.current else [])
+        return [hp.packet(uid)]+([death_packet(uid)] if not hp.alive else [])
 
     def damage(self,uid,amount,*,killer=None,weapon=None,headshot=False):
         if killer is not None and self.same_team(uid, killer):return []
         hp=self.vitals.get(uid)
-        if hp is None or not hp.current or self.actors.get(uid, {}).get('airborne'):return []
+        if hp is None or not hp.alive or self.actors.get(uid, {}).get('airborne'):return []
+        was_downed=hp.downed
         if not hp.damage(amount):return []
-        notices=self.death_notice(uid,killer,weapon,headshot) if not hp.current and self.death_notice else []
+        actor=self.actors.get(uid)
+        if hp.downed and not was_downed and killer is not None and actor is not None:
+            actor['downer']=(killer,weapon,headshot)
+        if not hp.alive and killer is None and actor is not None:
+            killer,weapon,headshot=actor.get('downer',(None,weapon,headshot))
+        notices=self.death_notice(uid,killer,weapon,headshot) if not hp.alive and self.death_notice else []
+        if hp.downed and not was_downed and self.squads:
+            notices.extend(self.squads.knock_notice(uid,killer,weapon,headshot))
         if self.streamed and uid not in self.active:
-            parcel=self.death_parcel(uid) if not hp.current and self.death_parcel is not None else []
+            parcel=self.death_parcel(uid) if not hp.alive and self.death_parcel is not None else []
             return parcel+notices
         replies = self.life_packets(uid)
-        if not hp.current:
+        if hp.downed and actor is not None:
+            point=self.actors[uid]['position']
+            self.actors[uid]['sequence']+=1
+            tick=self.motion_tick(time.monotonic()) if self.motion_tick else self.actors[uid]['sequence']
+            replies.append(peer_locomotion(uid,point,point,self.actors[uid]['sequence'],0,0,tick,tick+1,action=3))
+        if not hp.alive:
             if self.streamed:self.actors[uid]['retire_at']=time.monotonic()+self.CORPSE_SECONDS
             if self.death_parcel is not None:replies.extend(self.death_parcel(uid))
         return replies+notices

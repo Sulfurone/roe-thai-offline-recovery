@@ -92,7 +92,7 @@ class BotCombat:
     def record_positions(self,now):
         current={}
         for uid,actor in self.bots.active_actors():
-            if not self.bots.vitals[uid].current:continue
+            if not self.bots.vitals[uid].alive:continue
             activation=actor.get('activation',0)
             positions=self.recent_positions.get(uid)
             if positions is None:positions=deque(maxlen=8)
@@ -117,7 +117,7 @@ class BotCombat:
         closest=self.SHOTGUN_RANGE if self.is_shotgun(shot) else self.MAX_RANGE
         hit=None
         for uid,actor in self.bots.active_actors():
-            if not self.bots.vitals[uid].current:continue
+            if not self.bots.vitals[uid].alive:continue
             activation=actor.get('activation',0)
             foot=actor['position']
             feet={foot}
@@ -229,7 +229,7 @@ class BotCombat:
             if now-shot.time<self.REPORT_GRACE+distance/MUZZLE_VELOCITIES[shot.weapon]:continue
             shot.fallback=None
             actor=self.bots.actors.get(uid)
-            if (actor is None or not self.bots.visible(uid) or not self.bots.vitals[uid].current
+            if (actor is None or not self.bots.visible(uid) or not self.bots.vitals[uid].alive
                     or actor.get('activation',0)!=activation):continue
             replies.extend(self.apply_hit(shot,uid,foot,impact,2,source='local_ray'))
             self.tick_events.append(self.last_event)
@@ -254,7 +254,7 @@ class BotCombat:
         if h.sequence in self.seen:return reject('duplicate',h.target_uid)
         actor=self.bots.actors.get(h.target_uid)
         hp=self.bots.vitals.get(h.target_uid)
-        if actor is None or hp is None or not hp.current or not self.bots.visible(h.target_uid):
+        if actor is None or hp is None or not hp.alive or not self.bots.visible(h.target_uid):
             return reject('unknown_or_dead_target',h.target_uid)
         p=h.target_position
         if math.dist(p,actor['position'])>250 and not any(
@@ -292,15 +292,16 @@ class BotCombat:
             self.last_event=dict(accepted=False,reason='friendly_fire',target_uid=uid,source=source)
             return []
         hp=self.bots.vitals[uid]
-        before=hp.current
+        before=hp.down_hp if hp.downed else hp.current
+        was_downed=hp.downed
         headshot=(impact[2]-foot[2]>=105 if self.bots.actors[uid].get('crouched')
                   else local_region(impact,foot)=='head')
         damage=before if headshot and shot.weapon//100==101 else self.DAMAGE
         replies=self.bots.damage(uid,damage,killer=self.game.actor_uid,weapon=shot.weapon,headshot=headshot)
-        applied=before-hp.current
+        applied=before-(hp.down_hp if was_downed else hp.current)
         relative=tuple(round(v-p0) for v,p0 in zip(impact,foot))
         feedback_part=1 if headshot else 2 if part==1 else part
-        replies.insert(1,hit_feedback(self.game.actor_uid,uid,relative,feedback_part,applied,hp.current==0))
+        replies.insert(1,hit_feedback(self.game.actor_uid,uid,relative,feedback_part,applied,not hp.alive))
         self.last_event=dict(accepted=True,target_uid=uid,sequence=sequence,source=source,
             damage_applied=True,damage=applied,current=hp.current,weapon=shot.weapon,shot_serial=shot.serial,
             headshot=headshot,distance_m=round(math.dist(shot.origin,impact)/100,2),original_damage_formula=False)

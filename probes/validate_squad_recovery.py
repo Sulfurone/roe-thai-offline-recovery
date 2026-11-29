@@ -1,0 +1,78 @@
+"""Exercise original Thai dying-HP and lobby membership consumers offline."""
+import json
+import struct
+import sys
+
+from native_codec_probe import NativeCodec, ROOT
+from unicorn import UC_HOOK_CODE
+from unicorn.x86_const import UC_X86_REG_EAX, UC_X86_REG_EDX, UC_X86_REG_EIP, UC_X86_REG_ESP
+
+sys.path.insert(0,str(ROOT))
+from offline_lobby import NativeLobby
+from offline_vitals import Vitals
+from offline_match_status import room_kill_broadcast
+
+c=NativeCodec()
+c.uc.mem_map(0,4096)
+actor,manager=0x10900000,0x10910000
+c.uc.mem_write(actor+0x7ec,b'\xdb')
+
+
+def finish(value=0,cleanup=0):
+    sp=c.uc.reg_read(UC_X86_REG_ESP)
+    c.uc.reg_write(UC_X86_REG_EAX,value)
+    c.uc.reg_write(UC_X86_REG_EDX,0)
+    c.uc.reg_write(UC_X86_REG_EIP,c.read32(sp))
+    c.uc.reg_write(UC_X86_REG_ESP,sp+4+cleanup)
+
+
+c.uc.hook_add(UC_HOOK_CODE,lambda *_:finish(actor,8),begin=0x113e2c0,end=0x113e2c0)
+c.uc.hook_add(UC_HOOK_CODE,lambda *_:finish(),begin=0x1130670,end=0x1130670)
+c.uc.hook_add(UC_HOOK_CODE,lambda *_:finish(manager),begin=0x12933a0,end=0x12933a0)
+# Stop at the movie/event boundary after the real membership setters ran.
+for address in (0x128758a,0x128761f):
+    c.uc.hook_add(UC_HOOK_CODE,lambda *_:c.uc.reg_write(UC_X86_REG_EIP,c.RETURN),
+                  begin=address,end=address)
+
+hp=Vitals()
+hp.knock_allowed=lambda:True
+hp.damage(1000)
+health=[]
+for expected in ((0,1000),(300,0)):
+    if expected[0]:assert hp.revive()
+    mid,body=hp.packet(0x1000000000100)
+    decoded=c.decode_server(mid,body)
+    assert decoded['code']==0 and decoded['consumed']==decoded['bytes'],decoded
+    c.invoke(0x127b080,0,[c.ROOT_OBJECT+10])
+    actual=tuple(c.read32(actor+offset)^0xa59cf5b6 for offset in (0x17c,0x94))
+    assert actual==expected,(actual,expected)
+    health.append(actual)
+
+c.uc.mem_write(0x2952df7,b'\0')
+lobby=NativeLobby((ROOT/'private/typed-gameplay/team.bin').read_bytes())
+membership=[]
+for mode,expected in ((1,3),(0,0),(1,3)):
+    if mode==0:lobby.handle(0x7021,b'\0')
+    else:lobby.handle(0x701d,struct.pack('>I',mode))
+    mid,body=lobby.handle(0x702f,b'\0')[0]
+    decoded=c.decode_server(mid,body)
+    assert decoded['code']==0 and decoded['consumed']==decoded['bytes'],decoded
+    dto=bytes(c.uc.mem_read(c.ROOT_OBJECT+10,0x264))
+    c.uc.mem_write(c.OBJECT,struct.pack('<I',mid)+dto)
+    c.invoke(0x1287520,0,[c.OBJECT])
+    actual=c.read32(manager+0xc750)
+    assert actual==expected,(mode,actual,expected)
+    membership.append(dict(mode=mode,native_state=actual,team=c.read32(manager+0x13558)))
+
+for mid,body in ((0xd65,struct.pack('>II',8,0)),(0xd67,struct.pack('>Q',0x1000000001100))):
+    decoded=c.decode_server(mid,body)
+    assert decoded['code']==0 and decoded['consumed']==decoded['bytes'],decoded
+
+for knocked in (False,True):
+    mid,body=room_kill_broadcast(1,b'Player',2,b'AI-1',10201,64,knocked=knocked)
+    decoded=c.decode_server(mid,body)
+    assert decoded['code']==0 and decoded['consumed']==decoded['bytes'],decoded
+    assert bytes(c.uc.mem_read(c.ROOT_OBJECT+10+0x1a8,1))==bytes([int(knocked)])
+
+print(json.dumps(dict(passed=True,health_and_dying_hp=health,membership=membership,knock_flag=True,
+                     scope='Original data consumers; rendered animations and controls await live verification')))

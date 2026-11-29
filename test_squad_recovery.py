@@ -1,0 +1,99 @@
+import struct
+import unittest
+from unittest.mock import patch
+
+from offline_match_status import survivor_count
+from test_bot_squads import setup
+
+
+class SquadRecoveryTests(unittest.TestCase):
+    def knock(self, bots, uid):
+        with patch('offline_vitals.time.monotonic',return_value=100):
+            killer=bots.squads.game.actor_uid if uid>=bots.FIRST_UID+3 else bots.FIRST_UID+3
+            return bots.damage(uid,1000,killer=killer,weapon=10201)
+
+    def test_knock_is_recoverable_and_finishing_damage_kills_only_once(self):
+        game,bots,squads,_,_=setup()
+        uid=bots.FIRST_UID
+        packets=self.knock(bots,uid)
+        self.assertTrue(bots.vitals[uid].downed)
+        self.assertTrue(squads.alive(uid))
+        self.assertEqual(survivor_count(game,bots),8)
+        self.assertNotIn(0x533,[mid for mid,_ in packets])
+        notice=next(body for mid,body in packets if mid==0x480)
+        self.assertEqual(notice[-5],1)
+        hp_body=bots.vitals[uid].packet(uid)[1]
+        self.assertEqual(struct.unpack_from('>BII',hp_body,10),(13,1000,1000))
+        self.assertEqual(struct.unpack_from('>BII',hp_body,19),(0,0,1000))
+        packets=bots.damage(uid,1000,killer=bots.FIRST_UID+3,weapon=10201)
+        self.assertEqual([mid for mid,_ in packets].count(0x533),1)
+        self.assertFalse(squads.alive(uid))
+        self.assertEqual(bots.damage(uid,1000),[])
+
+    def test_ai_moves_to_downed_teammate_then_completes_eight_second_rescue(self):
+        game,bots,squads,ai,_=setup()
+        uid=bots.FIRST_UID
+        self.knock(bots,uid)
+        rescuer=uid+1
+        ai.previous_tick=100
+        brain=ai.brain_for(rescuer,100)
+        old=bots.actors[rescuer]['position']
+        ai.rescue_teammate(brain,100,.5)
+        self.assertEqual(brain.phase,'rescue_squad')
+        self.assertNotEqual(bots.actors[rescuer]['position'],old)
+        point=bots.actors[uid]['position']
+        bots.actors[rescuer]['position']=(point[0]+100,point[1],point[2])
+        ai.rescue_teammate(brain,101,.5)
+        self.assertEqual(brain.phase,'reviving')
+        squads.recovery_tick(108.9)
+        self.assertTrue(bots.vitals[uid].downed)
+        packets=squads.recovery_tick(109)
+        self.assertEqual(bots.vitals[uid].current,300)
+        self.assertFalse(bots.vitals[uid].downed)
+        self.assertNotIn(0x533,[mid for mid,_ in packets])
+
+    def test_damage_distance_and_cancel_interrupt_rescue(self):
+        game,bots,squads,_,_=setup()
+        uid=bots.FIRST_UID
+        self.knock(bots,uid)
+        game.player_position=bots.actors[uid]['position']
+        game.accept_self_position(game.player_position,101)
+        request=struct.pack('>Q',uid)
+        self.assertEqual(squads.handle(0xd64,request,101),[(0xd65,struct.pack('>II',8,0))])
+        squads.handle(0xd66,request,102)
+        self.assertFalse(squads.rescues)
+        self.assertTrue(squads.start_rescue(game.actor_uid,uid,101))
+        with patch('offline_vitals.time.monotonic',return_value=102):
+            game.vitals.damage(40)
+        squads.recovery_tick(102)
+        self.assertFalse(squads.rescues)
+        game.player_position=(0,0,6505)
+        self.assertFalse(squads.start_rescue(game.actor_uid,uid,102))
+
+    def test_player_can_be_knocked_and_helped_by_an_ai(self):
+        game,bots,squads,_,_=setup()
+        with patch('offline_vitals.time.monotonic',return_value=100):
+            game.vitals.damage(1000)
+        self.assertTrue(game.vitals.downed)
+        uid=bots.FIRST_UID
+        bots.actors[uid]['position']=game.player_position
+        self.assertTrue(squads.start_rescue(uid,game.actor_uid,100))
+        squads.recovery_tick(108)
+        self.assertEqual(game.vitals.current,300)
+
+    def test_team_wipe_and_bleeding_finish_downed_members(self):
+        game,bots,squads,_,_=setup()
+        uid=bots.FIRST_UID+3
+        self.knock(bots,uid)
+        bots.vitals[uid].down_hp=20
+        squads.recovery_tick(101)
+        self.assertFalse(bots.vitals[uid].alive)
+        for member in (game.actor_uid,bots.FIRST_UID,bots.FIRST_UID+1):
+            with patch('offline_vitals.time.monotonic',return_value=102):
+                squads.health(member).damage(1000)
+        squads.health(bots.FIRST_UID+2).damage(1000)
+        squads.recovery_tick(102)
+        self.assertTrue(all(not squads.alive(member) for member in squads.members(game.actor_uid)))
+
+
+if __name__=='__main__':unittest.main()

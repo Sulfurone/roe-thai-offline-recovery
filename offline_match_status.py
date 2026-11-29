@@ -7,8 +7,8 @@ import struct
 
 
 def room_kill_broadcast(killer_uid, killer_name, victim_uid, victim_name, weapon, alive, *, headshot=False,
-                        vehicle_impact=False):
-    """Thai 0x0480 ROOM_KILL_BROADCAST for a final elimination."""
+                        vehicle_impact=False, knocked=False):
+    """Thai 0x0480 ROOM_KILL_BROADCAST for a knock or final elimination."""
     if not 0<=alive<=64 or not 0<=weapon<2**31 or bool(killer_uid)!=bool(weapon):
         raise ValueError('Invalid kill broadcast cause or survivor count')
 
@@ -24,7 +24,9 @@ def room_kill_broadcast(killer_uid, killer_name, victim_uid, victim_name, weapon
         weapon=0
     # Solo mode has no separate downer or team flags.
     body=participant(killer_uid,killer_name)+participant(0,b'')+struct.pack('>I',weapon)
-    body+=participant(victim_uid,victim_name)+struct.pack('>3I5B',alive,vehicle,reason,0,0,0,0,int(headshot))
+    # Original field order ends in bHit_down, bKill_team, bDown_team,
+    # bCop_team and bHit_head. A knock must retain the survivor count.
+    body+=participant(victim_uid,victim_name)+struct.pack('>3I5B',alive,vehicle,reason,int(knocked),0,0,0,int(headshot))
     return 0x0480,body
 
 
@@ -43,7 +45,7 @@ def survivor_number(count):
 
 
 def survivor_count(game,bots):
-    return int(game.vitals.current>0)+sum(hp.current>0 for hp in bots.vitals.values())
+    return int(game.vitals.alive)+sum(hp.alive for hp in bots.vitals.values())
 
 
 class SurvivorStatus:

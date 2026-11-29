@@ -48,7 +48,7 @@ from service_mailbox import BufferedMailbox
 from offline_lobby import MATCH_CANCELLED, NativeLobby, world_with_wardrobe
 
 
-WORLD_SEND_BATCH = 4
+WORLD_SEND_BATCH = 16
 
 
 def watch_launcher_input(stop_requested):
@@ -1295,6 +1295,8 @@ def main():
                                             if equipped is not None and bots.vitals[uid].current:
                                                 bot_replies.append(equipped)
                                 control_replies=bot_replies
+                                if control_replies is None and bots is not None and bots.squads is not None:
+                                    control_replies=bots.squads.handle(message_id,application[26:],time.monotonic())
                                 if control_replies is None and parcels is not None:
                                     control_replies=parcels.handle(message_id,application[26:])
                                 if control_replies is None and control_session is not None:
