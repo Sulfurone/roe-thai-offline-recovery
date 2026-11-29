@@ -19,6 +19,17 @@ class Surface:
 
 
 class PopulationTests(unittest.TestCase):
+    def test_first_landing_cell_sends_loot_before_airborne_peer_updates(self):
+        game=ready_game(empty_start=True)
+        game.player_position=(100000,200000,7005)
+        population=WorldPopulation(ControlSession(game),Surface(),vehicles=False)
+        population.insertion=unittest.mock.Mock()
+        descent=[(0x565,b'peer'),(0x25,b'movement')]
+        population.insertion.tick.return_value=descent
+        replies=population.tick()
+        self.assertTrue(any(mid==0x821 for mid,_ in replies[:-len(descent)]))
+        self.assertEqual(replies[-len(descent):],descent)
+
     def test_later_encounter_uses_unseen_survivor_without_moving_seen_bots(self):
         profile=struct.pack('>IIQI',3,1,1,12)+b'OfflineBot1\0'+POSITION_MARKER
         bots=BotRoster(profile,63)

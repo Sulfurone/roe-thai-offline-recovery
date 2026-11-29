@@ -717,7 +717,7 @@ def main():
                 work_counts=dict(packets=0,population=0,control=0,position=0)
                 work_started=time.monotonic()
                 max_loop_seconds=max_background_seconds=max_dispatch_seconds=0.
-                phase_max=dict(position=0.,control=0.,population=0.,world_send=0.,ai=0.)
+                phase_max=dict(position=0.,control=0.,population=0.,world_send=0.,ai=0.,ai_send=0.)
                 pending_world = deque()
                 world_batch_total = 0
                 challenge = os.urandom(16)
@@ -1096,18 +1096,23 @@ def main():
                                      active_peers=sum(1 for _ in bots.active_actors()) if bots is not None else 0)
                             phase_max['world_send']=max(phase_max['world_send'],time.monotonic()-phase_started)
                         if (ai is not None and state=='transport_ready' and loaded_pushes_sent and world_turn
-                                and cadence.due('ai')):
+                                and cadence.due('ai')
+                                and select.select([], [connection], [], 0)[1]):
                             phase_started=time.monotonic()
                             clock_packet=ai.sync_motion_clock(phase_started)
                             replies=[clock_packet] if clock_packet is not None else []
-                            if not pending_world:replies.extend(ai.tick(phase_started))
-                            for response_id,response_body in replies:
-                                response=struct.pack('>IHI',1,response_id,response_id)+response_body
-                                send(connection,0,body=encrypt(response,key))
-                                emit('bot_ai_response_sent',message_id=response_id,body_bytes=len(response_body))
-                            for event in ai.events:
-                                emit('bot_ai',**event)
+                            events = []
+                            if not pending_world:
+                                replies.extend(ai.tick(phase_started))
+                                events = ai.events
                             phase_max['ai']=max(phase_max['ai'],time.monotonic()-phase_started)
+                            phase_started=time.monotonic()
+                            send_application_batch(connection,replies,key)
+                            for response_id,response_body in replies:
+                                emit('bot_ai_response_sent',message_id=response_id,body_bytes=len(response_body))
+                            for event in events:
+                                emit('bot_ai',**event)
+                            phase_max['ai_send']=max(phase_max['ai_send'],time.monotonic()-phase_started)
                         if survivors is not None and state=='transport_ready' and loaded_pushes_sent and not pending_world:
                             for response_id,response_body in survivors.tick():
                                 response=struct.pack('>IHI',1,response_id,response_id)+response_body

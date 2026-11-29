@@ -200,8 +200,9 @@ class BotAI:
             actor['sequence']=(actor['sequence']+1)&0xffffffff
             point=actor['position']
             tick=self.motion_tick(self.previous_tick)
+            action=0 if self.bots.vitals[uid].downed else 2 if crouch else 1
             return [peer_locomotion(uid,point,point,actor['sequence'],0,actor.get('heading',0),
-                                    tick,tick+1,action=2 if crouch else 1)]
+                                    tick,tick+1,action=action)]
         return []
 
     def stop(self,brain):
@@ -587,14 +588,15 @@ class BotAI:
                 return other
         return None
 
-    def sight_clear(self, origin, target):
+    def sight_clear(self, origin, target, *, solid=False):
         for smoke in self.rescue_smokes.values():
             if not smoke.detonated:
                 continue
             center = (*smoke.position[:2], smoke.position[2] + 125)
             if StaticVisibility.distance_to_segment(center, origin, target) <= SMOKE_RADIUS:
                 return False
-        return getattr(self.visibility, 'sight_clear', self.visibility.clear)(origin, target)
+        check = self.visibility.clear if solid else getattr(self.visibility, 'sight_clear', self.visibility.clear)
+        return check(origin, target)
 
     def damage_rival(self, shooter, victim, weapon):
         if self.bots.same_team(shooter,victim):return []
@@ -656,9 +658,7 @@ class BotAI:
         destination=self.squads.follow_destination(brain.uid,now) if self.squads else None
         if destination is None:return None
         if self.bots.zones is not None:
-            actor=self.bots.actors[brain.uid]
-            zone=self.bots.zones.migration_target(now,actor['position'],self.RUN_SPEED,
-                                                  actor.get('zone_running',False))
+            zone=self.bots.zones.migration_target(now)
             if zone is not None and math.hypot(destination[0]-zone.x,destination[1]-zone.y)>zone.radius:
                 brain.phase='zone_hold'
                 return self.stop_walking(brain.uid)
@@ -755,7 +755,6 @@ class BotAI:
             return replies
         if self.squads.start_rescue(brain.uid,target,now):
             brain.phase='reviving'
-            replies.extend(self.stop_walking(brain.uid,crouch=True))
         else:
             brain.phase='rescue_squad'
             replies.extend(self.walk_towards(brain.uid,self.squads.position(target),dt,
@@ -765,13 +764,11 @@ class BotAI:
     def zone_destination(self, actor, now):
         if self.bots.zones is None:return None
         point=actor['position']
-        zone=self.bots.zones.migration_target(now,point,self.RUN_SPEED,actor.get('zone_running',False))
+        zone=self.bots.zones.migration_target(now)
         if zone is None:return None
-        dx,dy=point[0]-zone.x,point[1]-zone.y
-        distance=math.hypot(dx,dy)
-        if distance<=zone.radius:return None
-        interior=max(0.,zone.radius-min(1500.,zone.radius/3))
-        return (zone.x+dx*interior/distance,zone.y+dy*interior/distance,point[2])
+        if math.hypot(point[0]-zone.x,point[1]-zone.y) <= min(600, zone.radius / 4):
+            return None
+        return zone.x,zone.y,point[2]
 
     def offscreen_zone(self, now):
         if self.bots.zones is None or not self.bots.streamed or now<self.zone_update_at:return
@@ -808,6 +805,10 @@ class BotAI:
         g=self.game
         replies=self.squads.tick(now) if self.squads else []
         if self.driving is not None and self.driving.trips:
+            zone = self.bots.zones.migration_target(now) if self.bots.zones is not None else None
+            if zone is not None:
+                for trip in self.driving.trips.values():
+                    trip.destination = (zone.x, zone.y, trip.destination[2])
             replies.extend(self.driving.tick(now, self.motion_tick(now), self.mode == 'combat'))
         for target, smoke in tuple(self.rescue_smokes.items()):
             if now >= smoke.expires_at:
@@ -1049,7 +1050,8 @@ class BotAI:
             aim=brain.target
             is_player = brain.opponent == g.actor_uid
             fire_distance = self.FIRE_DISTANCE if is_player else self.RIVAL_DISTANCE
-            if aim is None or math.dist(origin,aim)<1 or distance>fire_distance or not self.sight_clear(origin,aim):
+            if (aim is None or math.dist(origin,aim)<1 or distance>fire_distance
+                    or not self.sight_clear(origin,aim,solid=True)):
                 brain.phase='search'
                 continue
             if self.bots.streamed and sum(other.firing is not None and now<other.stop_at

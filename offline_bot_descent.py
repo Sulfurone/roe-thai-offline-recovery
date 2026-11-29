@@ -8,8 +8,9 @@ from offline_bots import PEER_TICK_MS, peer_locomotion, peer_motion
 from offline_peer_messages import peer_parachute_open
 
 
-# 0x25 remote action table: stand, freefall, and parachute respectively.
+# 0x25 action 30 also starts the native parachute transition.
 DESCENT_ACTION = {'landed': 1, 'freefall': 4, 'parachute': 29}
+DEPLOY_PARACHUTE = 30
 
 
 @dataclass(frozen=True)
@@ -130,14 +131,14 @@ class BotInsertion:
             uid=self.bots.FIRST_UID+slot
             actor=self.bots.actors.get(uid)
             if actor is not None and not actor.get('airborne'):continue
-            landing=self.nearby_landing(ground,slot+1)
-            if landing is None:continue
             old=self.routes.get(uid)
             # Keep the validated landing once the canopy is low. Rebuilding
             # its full descent every half-second can move a nearly landed
             # teammate through a hill or building as the player moves.
-            if old and (old.sample(now)[1] == 'landed' or old.sample(now)[0][2]-old.landing[2]<3000):
+            if old and old.sample(now)[0][2]-old.landing[2]<3000:
                 continue
+            landing=self.nearby_landing(ground,slot+1)
+            if landing is None:continue
             launch=old.start if old else self.aircraft_at(min(1,max(0,(exited-self.started)/self.duration)))
             self.routes[uid]=Descent(launch,landing,exited+slot*.15)
 
@@ -148,7 +149,8 @@ class BotInsertion:
         start = position if announce else actor['position']
         tick = self.bots.motion_tick(now) if self.bots.motion_tick else max(1, round((now - self.started) * 1000 / PEER_TICK_MS))
         profile_changed = actor.pop('descent_needs_pose', False)
-        refresh_pose = (announce or phase != previous_phase or profile_changed
+        reset_pose = announce or phase != previous_phase or profile_changed
+        refresh_pose = (reset_pose
                         or now >= actor.get('descent_pose_at', math.inf))
         if refresh_pose:actor['descent_pose_at']=now+1.
         first_tick = tick if announce else max(1, actor.get('descent_tick', tick - 1) + 1)
@@ -158,17 +160,19 @@ class BotInsertion:
             start = position
             first_tick = max(tick, first_tick)
             refresh_pose = True
+            reset_pose = True
         heading = math.atan2(descent.landing[1] - descent.start[1], descent.landing[0] - descent.start[0])
         next_tick = max(tick, first_tick + 1)
         speed = min(65535, round(math.dist(start, position) * 1000 / ((next_tick - first_tick) * PEER_TICK_MS)))
         action = DESCENT_ACTION[phase] if refresh_pose else 0
+        if phase == 'parachute' and reset_pose:
+            action = DEPLOY_PARACHUTE
         actor['sequence'] += 1
         # Speed zero invokes the native single-waypoint path. Keep the end
         # waypoint when it carries a pose, even on the first stationary sample.
         replies.append(peer_locomotion(uid, start, position, actor['sequence'], max(speed, 1 if action else 0), heading,
                                        first_tick, next_tick, end_action=action, airborne=True))
-        if action == DESCENT_ACTION['parachute'] and (announce or profile_changed or phase!=previous_phase
-                                                     or now>=actor.get('canopy_sent_at',-math.inf)+2):
+        if phase == 'parachute' and (reset_pose or (action and now>=actor.get('canopy_sent_at',-math.inf)+2)):
             actor['canopy_cue_at'] = now + self.CANOPY_CUE_DELAY
         if phase != 'parachute':
             actor.pop('canopy_cue_at', None)

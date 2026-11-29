@@ -27,6 +27,7 @@ def main():
     allocated=[]
     animation={}
     actions=[]
+    canopy_states=[]
 
     def put(address,value):
         uc.mem_write(address,struct.pack('<I',value))
@@ -36,6 +37,7 @@ def main():
     for address,value in ((actor,actor_vtable),(actor_vtable+0x1a8,0x13820f0),
                           (actor+0x10,0x25a3780),(actor+0x348,controller),
                           (actor+0x7c8,ride),(actor+0x2f8,0x402),
+                          (ride+0x48,ride+0x500),(ride+0x4c,1),
                           (controller,0x261e788),(controller+8,actor),
                           (motion,0x261e978),(motion+0x1b8,actor),(motion+0x1bc,controller),
                           (timeline,motion),(queue,queue),(queue+4,queue),
@@ -69,12 +71,18 @@ def main():
         elif address in (0x13820f0,0x12cd690,0xe6d640):
             if address==0xe6d640:actions.append(codec.read32(sp+4))
             pop=4
+        elif address==0x13b9cc0:
+            state, receiver=struct.unpack('<2I',uc.mem_read(sp+4,8))
+            if receiver!=ride+0x48:
+                raise ValueError(f'Unexpected parachute state receiver: {receiver:#x}')
+            canopy_states.append(state)
+            pop=8
         uc.reg_write(UC_X86_REG_EAX,result)
         uc.reg_write(UC_X86_REG_ESP,sp+4+pop)
         uc.reg_write(UC_X86_REG_EIP,ret)
 
     for address in (0x1130210,0x1130320,0x65ae50,0x65ae90,0xbae420,0xe6d640,0x13820f0,
-                    0xe51750,0x12d0130,0x12d1340,0x12cdce0,0x1333730,0x12cd690):
+                    0xe51750,0x12d0130,0x12d1340,0x12cdce0,0x1333730,0x12cd690,0x13b9cc0):
         uc.hook_add(UC_HOOK_CODE,dependency,begin=address,end=address)
 
     def deliver(handler,message,body):
@@ -185,7 +193,7 @@ def main():
     stance_actions=actions.copy()
     actions.clear()
     for sequence, (wire_action, start_z, end_z) in enumerate(((4, 75000, 74040),
-            (29, 18000, 17820), (1, 6505, 6505)), 500):
+            (30, 18000, 17820), (29, 17820, 17640), (1, 6505, 6505)), 500):
         previous_nodes=len(allocated)
         deliver(0x1278350,*peer_locomotion(uid,(100000,200000,start_z),(100000,200000,end_z),
             sequence,5*(start_z-end_z),0,sequence,sequence+4,action=wire_action,airborne=True))
@@ -197,8 +205,8 @@ def main():
         if queued_action!=wire_action:
             raise ValueError(f'Wrong queued descent action: {queued_action}')
         codec.invoke(0x12ce930,motion,[int(queued_action)])
-    if actions!=[4,5,0]:
-        raise ValueError(f'Original freefall, parachute and land states differ: {actions}')
+    if actions!=[4,5,5,0] or canopy_states!=[1]:
+        raise ValueError(f'Original descent states differ: {actions}; parachute transition={canopy_states}')
     descent_states=actions.copy()
 
     def replay_descent_actions(*, endpoint):
@@ -207,13 +215,14 @@ def main():
         uc.mem_write(clock,bytes(0x98))
         sync_clock(800)
         actions.clear()
+        canopy_states.clear()
         previous_tick=800
         previous=(100000,200000,20000)
         for frame in range(210):
             if frame%12==0 and frame<180:
                 tick=800+frame//3+1
                 point=(100000+frame,200000,20000-frame*50)
-                action={0:4,60:29,120:1}.get(frame,0)
+                action={0:4,60:30,120:1}.get(frame,0)
                 first_tick=previous_tick+1 if endpoint else previous_tick
                 tick=max(tick,first_tick+1)
                 deliver(0x1278350,*peer_locomotion(uid,previous,point,801+frame,900,0,
@@ -227,7 +236,7 @@ def main():
 
     old_descent=replay_descent_actions(endpoint=False)
     played_descent=replay_descent_actions(endpoint=True)
-    if played_descent!=[4,5,0]:
+    if played_descent!=[4,5,0] or canopy_states!=[1]:
         raise ValueError(f'Original timeline did not play all descent transitions: {played_descent}; old={old_descent}')
 
     open_properties=[]
@@ -257,6 +266,7 @@ def main():
                 idle_parameters=idle_parameters,steady_walking_frames=steady_frames[BotAI.WALK_SPEED],
                 steady_running_frames=steady_frames[BotAI.RUN_SPEED],running_speed=BotAI.RUN_SPEED,
                 tick_ms=PEER_TICK_MS,stance_actions=stance_actions,descent_states=descent_states,remote_parachute_cue=True,
+                parachute_transition=canopy_states,
                 timeline_old_descent=old_descent,timeline_descent=played_descent,
                 position_only_queue_reset=True,
                 limitation='Synthetic peer lookup, timeline, allocator, property cache and model interface; no live renderer')

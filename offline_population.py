@@ -278,24 +278,25 @@ class WorldPopulation:
 
     def tick(self):
         game = self.control.gameplay
-        replies = self.insertion.tick(time.monotonic()) if self.insertion is not None else []
+        insertion_replies = self.insertion.tick(time.monotonic()) if self.insertion is not None else []
+        replies = []
         if (not game or not game.actor_ready
                 or game.seated and self.control.active_vehicle is None):
-            return replies
+            return insertion_replies
         if (game.require_self_position_for_drop and not game.has_fresh_self_position()
                 and self.control.active_vehicle is None):
-            return replies
+            return insertion_replies
         position = game.player_position
         ground = self.terrain.height_at(*position[:2])
         if ground is None or not math.isfinite(ground):
-            return replies
+            return insertion_replies
         height = position[2] - ground
         if not -100 <= height <= 1500:
             if (1500 < height <= 12000 and not game.seated and self.vehicles
                     and self.control.vehicle_template is not None
                     and hasattr(self.terrain, 'prefetch_roads')):
                 self.terrain.prefetch_roads(position)
-            return replies
+            return insertion_replies
         replies.extend(self.unload_far(position))
         replies.extend(self.landmark_floor_loot(position))
         replies.extend(self.landmark_loot(position))
@@ -313,7 +314,7 @@ class WorldPopulation:
             vehicles=self.try_vehicles(position,random.Random(self.seed^cell[0]*73856093^cell[1]*19349663),cell)
             if self.bots is not None and self.insertion is None and not spawned:
                 spawned=self.bots.tick(self)
-            return replies+vehicles+spawned
+            return replies+insertion_replies+vehicles+spawned
         self.visited.add(cell)
         self.last_cell_entry = (cell,position[:2])
         rng = random.Random((self.seed ^ cell[0] * 73856093 ^ cell[1] * 19349663) & (2**64 - 1))
@@ -380,6 +381,8 @@ class WorldPopulation:
             new_loot.sort(key=lambda stack:math.dist(position,stack.position))
             replies.extend(stack.spawn() for stack in new_loot)
         replies.extend(self.try_vehicles(position,rng,cell))
+        # Send landing-cell loot before the peer descent batch.
+        replies.extend(insertion_replies)
         if self.bots is not None:
             replies.extend(self.try_peers(position,rng))
         return replies

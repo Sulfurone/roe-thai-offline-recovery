@@ -21,6 +21,7 @@ class SquadRecoveryTests(unittest.TestCase):
         self.assertTrue(squads.alive(uid))
         self.assertEqual(survivor_count(game,bots),8)
         self.assertNotIn(0x533,[mid for mid,_ in packets])
+        self.assertFalse(any(mid==0x25 and body[23]==3 for mid,body in packets))
         notice=next(body for mid,body in packets if mid==0x480)
         self.assertEqual(notice[-5],1)
         hp_body=bots.vitals[uid].packet(uid)[1]
@@ -44,8 +45,9 @@ class SquadRecoveryTests(unittest.TestCase):
         self.assertNotEqual(bots.actors[rescuer]['position'],old)
         point=bots.actors[uid]['position']
         bots.actors[rescuer]['position']=(point[0]+100,point[1],point[2])
-        ai.rescue_teammate(brain,101,.5)
+        packets=ai.rescue_teammate(brain,101,.5)
         self.assertEqual(brain.phase,'reviving')
+        self.assertFalse(any(mid==0x25 and body[23]==2 for mid,body in packets))
         squads.recovery_tick(108.9)
         self.assertTrue(bots.vitals[uid].downed)
         packets=squads.recovery_tick(109)

@@ -19,7 +19,7 @@ class BotModeTests(unittest.TestCase):
         game,bots,ai,uid=setup()
         actor=bots.actors[uid]
         x,y,z=actor['position']
-        zone=SimpleNamespace(x=x+9000,y=y,radius=4500)
+        zone=SimpleNamespace(x=x+4000,y=y,radius=4500)
         bots.zones=SimpleNamespace(migration_target=lambda *_:zone)
         ai.tick(100)
         game.accept_self_position(game.player_position,100.2)

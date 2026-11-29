@@ -232,11 +232,6 @@ class BotRoster:
             parcel=self.death_parcel(uid) if not hp.alive and self.death_parcel is not None else []
             return parcel+notices
         replies = self.life_packets(uid)
-        if hp.downed and actor is not None:
-            point=self.actors[uid]['position']
-            self.actors[uid]['sequence']+=1
-            tick=self.motion_tick(time.monotonic()) if self.motion_tick else self.actors[uid]['sequence']
-            replies.append(peer_locomotion(uid,point,point,self.actors[uid]['sequence'],0,0,tick,tick+1,action=3))
         if not hp.alive:
             if self.streamed:self.actors[uid]['retire_at']=time.monotonic()+self.CORPSE_SECONDS
             if self.death_parcel is not None:replies.extend(self.death_parcel(uid))

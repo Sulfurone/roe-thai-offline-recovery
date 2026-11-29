@@ -155,17 +155,11 @@ class ZoneSchedule:
             return (3,0) if self.plan.stages[-1].target.radius==0 else None
         return phase,math.ceil(total-elapsed)
 
-    def migration_target(self,now,position=None,run_speed=500,already_running=False):
+    def migration_target(self,now):
         if self.started is None:return None
-        index,current,target,phase,elapsed,total=self.stage_at(now)
+        index,current,target,_,_,_=self.stage_at(now)
         if index==len(self.plan.stages) and current.radius==0:return None
-        remaining=total-elapsed
-        if already_running or phase==2 or remaining<=120:return target
-        if position is not None:
-            outside=math.hypot(position[0]-target.x,position[1]-target.y)-target.radius
-            # Allow time for terrain and detours on approaches longer than one minute.
-            if remaining<=45+max(0,outside)/(run_speed*.45):return target
-        return current
+        return target
 
     def start_if_due(self, now):
         if self.plan.reveal_delay:

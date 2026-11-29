@@ -28,21 +28,17 @@ def schedule():
 
 
 class ZoneScheduleTests(unittest.TestCase):
-    def test_bots_depart_two_minutes_early_with_a_detour_budget(self):
-        daily=ZonePlan.read(Path(__file__).with_name('examples')/'thai-match-circle-plan.json')
-        ground=schedule();pacing=ZoneSchedule(ground.game,ground.terrain,daily);pacing.started=120
-        self.assertEqual(pacing.migration_target(301,(220000,200000,6500)),daily.stages[0].target)
-
-    def test_far_bots_leave_before_the_last_minute_and_closed_zone_stops_running(self):
+    def test_bots_use_the_announced_circle_from_reveal_until_closure(self):
         daily=ZonePlan.read(Path(__file__).with_name('examples')/'thai-match-circle-plan.json')
         ground=schedule()
         pacing=ZoneSchedule(ground.game,ground.terrain,daily)
+        self.assertIsNone(pacing.migration_target(119.99))
         pacing.started=120
-        self.assertEqual(pacing.migration_target(140,(220000,200000,6500)),daily.initial)
-        self.assertEqual(pacing.migration_target(140,(0,0,6500)),daily.stages[0].target)
-        self.assertEqual(pacing.migration_target(200,(85000,80000,6500),500,True),daily.stages[0].target)
-        self.assertEqual(pacing.migration_target(360,(220000,200000,6500)),daily.stages[0].target)
-        self.assertIsNone(pacing.migration_target(1590,(220000,200000,6500)))
+        self.assertEqual(pacing.migration_target(120),daily.stages[0].target)
+        self.assertEqual(pacing.migration_target(360),daily.stages[0].target)
+        first=daily.stages[0]
+        self.assertEqual(pacing.migration_target(120+first.wait+first.shrink),daily.stages[1].target)
+        self.assertIsNone(pacing.migration_target(1590))
 
     def test_random_match_zones_are_repeatable_nested_and_keep_pacing(self):
         daily=ZonePlan.read(Path(__file__).with_name('examples')/'thai-match-circle-plan.json')

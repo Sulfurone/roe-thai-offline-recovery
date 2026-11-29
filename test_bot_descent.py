@@ -51,10 +51,10 @@ class BotDescentTests(unittest.TestCase):
         bots.zones=SimpleNamespace(migration_target=lambda *_:center)
         self.assertEqual(ai.tick(150),[])
         self.assertEqual(bots.actors[uid]['position'],(120250,120000,6505))
-        for now in (150.5,151,151.5):
+        for now in (150.5,151,151.5,152):
             self.assertEqual(ai.tick(now),[])
         self.assertFalse(bots.actors[uid].get('zone_running'))
-        self.assertEqual(bots.actors[uid]['origin'],(120733,120000,6505))
+        self.assertEqual(bots.actors[uid]['origin'],(121000,120000,6505))
 
     def test_large_roster_rotates_active_updates_after_spending_time_slice(self):
         game=OfflineGameplay()
@@ -83,16 +83,17 @@ class BotDescentTests(unittest.TestCase):
         bots.actors[uid]=dict(position=point,sequence=1,airborne=True,descent_phase=phase)
         first=insertion.move_peer(uid,descent,101,announce=True)
         self.assertEqual([mid for mid,_ in first],[0x25])
-        self.assertEqual(first[0][1][35],29)
+        self.assertEqual(first[0][1][35],30)
         old_end=struct.unpack_from('>I',first[0][1],37)[0]
         self.assertEqual([mid for mid,_ in bots.handle(0xbe6,struct.pack('>IIQ',2,1,uid))],[0xbe7,0x1069])
         updated=insertion.move_peer(uid,descent,101.2)
         next_frame=updated[0][1]
         self.assertEqual([mid for mid,_ in updated],[0x25])
         self.assertGreater(struct.unpack_from('>I',next_frame,24)[0],old_end)
-        self.assertEqual(next_frame[35],29)
+        self.assertEqual(next_frame[35],30)
         self.assertEqual([mid for mid,_ in insertion.move_peer(uid,descent,101.5)],[0x25,0x11ec])
         self.assertEqual([mid for mid,_ in insertion.move_peer(uid,descent,101.7)],[0x25])
+        self.assertEqual(insertion.move_peer(uid,descent,102.3)[0][1][35],29)
 
     def test_rivals_get_a_landing_grace_period_and_need_sustained_hits(self):
         game=OfflineGameplay()
@@ -146,7 +147,7 @@ class BotDescentTests(unittest.TestCase):
         # Send the stance before the separate canopy trigger and keep the 3D path.
         with patch('offline_population.time.monotonic', return_value=first.jump_at + 15):
             packets = population.tick()
-        self.assertTrue(any(body[35] == 29 for mid, body in packets if mid == 0x25))
+        self.assertTrue(any(body[35] == 30 for mid, body in packets if mid == 0x25))
         self.assertFalse(any(mid == 0x11ec for mid,_ in packets))
         opened = []
         for seconds in (15.2, 15.4, 15.6, 15.8, 16.0):
