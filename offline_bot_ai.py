@@ -112,6 +112,8 @@ class Brain:
     blocked_since:float|None=None
     zone_detour:ZoneDetour|None=None
     blocked_zone_edges:set=field(default_factory=set)
+    zone_progress_distance:float=math.inf
+    zone_progress_at:float=0.
 
 
 @dataclass
@@ -868,6 +870,33 @@ class BotAI:
     def zone_waypoint(self, point, target, blocked=()):
         return self.zone_navigation.waypoint(point,target,blocked) if self.zone_navigation else target
 
+    def zone_run_waypoint(self, brain, point, target, now):
+        waypoint = self.zone_waypoint(point,target,brain.blocked_zone_edges)
+        if self.zone_navigation is None:
+            return waypoint
+        distance = math.dist(point[:2],target[:2])
+        if distance+400<=brain.zone_progress_distance:
+            brain.zone_progress_distance=distance
+            brain.zone_progress_at=now
+        elif now-brain.zone_progress_at>=7 and waypoint!=target:
+            node=self.zone_navigation.node(*point[:2])
+            edge=(node,self.zone_navigation.node(*waypoint[:2]))
+            blocked=brain.blocked_zone_edges
+            blocked.add(edge)
+            alternate=self.zone_waypoint(point,target,blocked)
+            if alternate!=target:
+                waypoint=alternate
+                brain.route.clear()
+                brain.zone_detour=None
+                brain.route_at=now
+                self.events.append(dict(action='bot_zone_reroute',uid=brain.uid,position=point,
+                                        waypoint=waypoint[:2]))
+            else:
+                blocked.discard(edge)
+            brain.zone_progress_distance=distance
+            brain.zone_progress_at=now
+        return waypoint
+
     def offscreen_zone(self, now):
         if self.bots.zones is None or not self.bots.streamed or now<self.zone_update_at:return
         interval=.25 if self.bots.keep_loaded else .5
@@ -1044,6 +1073,7 @@ class BotAI:
                     brain.zone_detour=None
                     brain.blocked_since=None
                     brain.blocked_zone_edges.clear()
+                    brain.zone_progress_distance=math.inf
                     actor['zone_center']=zone_destination[:2]
                     self.events.append(dict(action='bot_zone_run',uid=uid,position=point,
                                             center=zone_destination[:2]))
@@ -1053,7 +1083,7 @@ class BotAI:
                 actor['zone_running']=True
                 driving = self.drive_towards(brain, zone_destination, now, dt)
                 replies.extend(driving if driving is not None else
-                               self.walk_towards(uid,self.zone_waypoint(point,zone_destination,brain.blocked_zone_edges),dt,
+                               self.walk_towards(uid,self.zone_run_waypoint(brain,point,zone_destination,now),dt,
                                                  speed=self.RUN_SPEED,arrival=5))
                 continue
             if actor.pop('zone_running',False):

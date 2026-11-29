@@ -64,10 +64,14 @@ class BotModeTests(unittest.TestCase):
             route.append(point)
         self.assertTrue(any(y>=22400 for _,y,_ in route))
         self.assertTrue(all(Barrier().height_at(x,y)==6500 for x,y,_ in route))
-        blocked={(navigation.node(*start[:2]),navigation.node(*route[0][:2]))}
-        alternative=navigation.waypoint(start,target,blocked)
+        _,_,ai,uid=setup()
+        ai.zone_navigation=navigation
+        brain=ai.brain_for(uid,100)
+        self.assertEqual(ai.zone_run_waypoint(brain,start,target,100),route[0])
+        alternative=ai.zone_run_waypoint(brain,start,target,107)
         self.assertNotEqual(alternative,route[0])
         self.assertNotEqual(alternative,target)
+        self.assertEqual(ai.events[-1]['action'],'bot_zone_reroute')
 
     def test_circle_detour_resumes_search_and_navigates_around_a_long_wall(self):
         def walk(start,end):
