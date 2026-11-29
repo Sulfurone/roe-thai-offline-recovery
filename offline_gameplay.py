@@ -296,6 +296,13 @@ class OfflineGameplay:
     def owner_sync(self, owner):
         return 0x656d, struct.pack('>QIQ',self.vehicle_uid,0,owner)
 
+    def board_notice(self, actor_uid, seat, error=0):
+        return 0x6542, struct.pack('>QIIQII3iB', self.vehicle_uid, self.vehicle_config, 0,
+                                   actor_uid, seat, error, *self.vehicle_position, 0)
+
+    def leave_notice(self, actor_uid, seat, position):
+        return 0x6544, struct.pack('>QIQII3iB', self.vehicle_uid, 0, actor_uid, seat, 0, *position, 0)
+
     def vehicle_state_sync(self):
         # Thai 0x6554 routes to health/status; 0x656E sets oil. The base
         # table gives no evidence for a nonzero fuel resource in this build.
@@ -320,10 +327,8 @@ class OfflineGameplay:
             self.exit_deadline=now+self.auto_exit_after
         # +8 is the vehicle CONFIG ID, not the seat. Callback 0x108D040
         # looks up that config; +0x18 is a one-based passenger seat.
-        reply = struct.pack('>QIIQII3iB',self.vehicle_uid,self.vehicle_config,0,
-                            self.actor_uid,seat,0,*self.vehicle_position,0)
         prefix=self.initialize_vehicle_once()
-        replies=prefix+[self.owner_sync(self.actor_uid),(0x6542,reply)]
+        replies=prefix+[self.owner_sync(self.actor_uid),self.board_notice(self.actor_uid, seat)]
         if self.vehicle_config==4:
             if self.aircraft_boarded_at is None:
                 self.aircraft_boarded_at=now
@@ -407,8 +412,7 @@ class OfflineGameplay:
         if position is None:
             x,y,z = self.vehicle_position
             position = (x+180,y,z+120)
-        reply = struct.pack('>QIQII3iB',self.vehicle_uid,0,self.actor_uid,self.seat,
-                            0,*position,0)
+        reply = self.leave_notice(self.actor_uid, self.seat, position)
         self.seated = False
         self.seat = 0
         self.exit_deadline=None
@@ -421,7 +425,7 @@ class OfflineGameplay:
         elif not self.aircraft_continue_route:
             self.route_started=None
         self.player_position = position
-        return [(0x6544,reply),self.owner_sync(0)]
+        return [reply,self.owner_sync(0)]
 
     def finish_reload(self,now):
         pending=self.pending_reload

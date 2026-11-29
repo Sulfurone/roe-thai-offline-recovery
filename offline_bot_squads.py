@@ -207,7 +207,7 @@ class BotSquads:
             aboard=(self.game.seated if own else actor is None and self.game.seated
                     and self.game.vehicle_config==4 and self.game.aircraft_exit_at is None)
             vehicle=(getattr(self.game,'map_vehicle_config',self.game.vehicle_config) if own
-                     else self.game.vehicle_config) if aboard else 0
+                     else self.game.vehicle_config) if aboard else (actor or {}).get('vehicle_config', 0)
             airborne=bool(actor and actor.get('airborne')) if not own else (
                 not aboard and self.game.deployment_phase in ('descending','freefall','parachute'))
             body += struct.pack('>QI', uid, len(name)) + name

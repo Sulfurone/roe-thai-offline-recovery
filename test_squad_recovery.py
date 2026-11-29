@@ -2,6 +2,7 @@ import struct
 import unittest
 from unittest.mock import patch
 
+from offline_inventory import OfflineInventory
 from offline_match_status import survivor_count
 from test_bot_squads import setup
 
@@ -51,6 +52,35 @@ class SquadRecoveryTests(unittest.TestCase):
         self.assertEqual(bots.vitals[uid].current,300)
         self.assertFalse(bots.vitals[uid].downed)
         self.assertNotIn(0x533,[mid for mid,_ in packets])
+
+    def test_ai_throws_one_smoke_before_reviving_and_smoke_blocks_sight(self):
+        game, bots, squads, ai, _ = setup()
+        game.inventory = OfflineInventory(0)
+        target = bots.FIRST_UID
+        rescuer = target + 1
+        bots.actors[rescuer]['position'] = (120150, 121000, 6505)
+        for other in (target + 2, *range(target + 3, target + 7)):
+            bots.active.discard(other)
+        self.knock(bots, target)
+        brain = ai.brain_for(rescuer, 100)
+        remaining = lambda: sum(item.count for item in brain.kit.inventory.items.values() if item.template == 50002)
+        before = remaining()
+        release = next(body for mid, body in ai.tick(100) if mid == 0x1006)
+        template, serial, owner = struct.unpack_from('>IIQ', release)
+        self.assertEqual((template, owner), (50002, rescuer))
+        self.assertEqual(remaining(), before - 1)
+        self.assertNotIn(rescuer, squads.rescues)
+        self.assertFalse(any(mid in (0x1006, 0x1009) for mid, _ in ai.tick(100.5)))
+        burst = next(body for mid, body in ai.tick(101) if mid == 0x1009)
+        self.assertEqual(struct.unpack('>II3iBQI', burst),
+                         (50002, serial, *bots.actors[target]['position'], 0, rescuer, 0))
+        self.assertFalse(ai.sight_clear((119000, 121000, 6650), (121000, 121000, 6650)))
+        self.assertTrue(ai.sight_clear((119000, 122000, 6650), (121000, 122000, 6650)))
+        self.assertIn(rescuer, squads.rescues)
+        ai.tick(109)
+        self.assertEqual(bots.vitals[target].current, 300)
+        ai.tick(116)
+        self.assertTrue(ai.sight_clear((119000, 121000, 6650), (121000, 121000, 6650)))
 
     def test_damage_distance_and_cancel_interrupt_rescue(self):
         game,bots,squads,_,_=setup()

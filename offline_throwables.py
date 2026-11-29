@@ -13,6 +13,10 @@ def throwable(template):
     return template in EXTRA_ITEMS and EXTRA_ITEMS[template].kind==5
 
 
+def throw_effect(template, serial, position, actor_uid):
+    return 0x1009, struct.pack('>II3iBQI', template, serial, *position, 0, actor_uid, 0)
+
+
 @dataclass
 class Throws:
     active: dict = field(default_factory=dict)
@@ -72,6 +76,6 @@ class Throws:
                 reference=previous['reference'],released_at=previous['at'])
             # 1287DB0 selects owner UID, then E3AE10 selects local throw serial.
             # The last DWORD's detailed effect meaning is unknown: retain zero.
-            effect=(0x1009,struct.pack('>II3iBQI',template,serial,*position,0,actor_uid,0))
+            effect=throw_effect(template,serial,position,actor_uid)
             return [ack(0),effect]
         return []

@@ -1,5 +1,6 @@
 import math
 import struct
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -13,6 +14,7 @@ from offline_population import WorldPopulation
 from offline_round_result import LocalRoundResult
 from offline_visibility import StaticVisibility
 from test_bot_descent import Flat, roster
+from test_control_panel import jeep_template
 
 
 def setup(count=7):
@@ -34,6 +36,39 @@ def setup(count=7):
 
 
 class SquadTests(unittest.TestCase):
+    def test_ai_uses_unoccupied_car_to_reach_circle_and_releases_it(self):
+        game, bots, _, ai, population = setup()
+        control = population.control
+        control.vehicle_template = jeep_template()
+        control.exit_visibility = ai.visibility
+        uid = bots.FIRST_UID
+        for other in tuple(bots.active - {uid}):
+            bots.active.remove(other)
+        position = (120050, 121050, 6505)
+        control.spawn_vehicle(position)
+        car_uid, car = next(iter(control.vehicles.items()))
+        bots.zones = SimpleNamespace(migration_target=lambda *_: SimpleNamespace(x=128000, y=121050, radius=600))
+        replies = dict(ai.tick(100))
+        self.assertEqual(struct.unpack('>QIQ', replies[0x656d]), (car_uid, 0, uid))
+        self.assertEqual(struct.unpack_from('>QII', replies[0x6542], 16), (uid, 1, 0))
+        self.assertEqual(control.handle(0x6541, struct.pack('>QI', car_uid, 1)),
+                         [car.board_notice(game.actor_uid, 1, error=1)])
+        self.assertFalse(game.seated)
+        motion = dict(ai.tick(100.25))[0x6575]
+        self.assertEqual(len(motion), 69)
+        self.assertEqual(struct.unpack_from('>Q', motion)[0], car_uid)
+        self.assertGreater(car.vehicle_position[0], position[0])
+        self.assertEqual(car.vehicle_position, bots.actors[uid]['position'])
+        for step in range(2, 49):
+            replies = dict(ai.tick(100 + step * .25))
+            if 0x6544 in replies:
+                break
+        self.assertIn(0x6544, replies)
+        self.assertGreater(car.vehicle_position[0], 126900)
+        self.assertNotIn(car_uid, control.bot_drivers)
+        self.assertNotIn('vehicle_config', bots.actors[uid])
+        self.assertNotEqual(car.vehicle_position, bots.actors[uid]['position'])
+
     def test_all_inserted_participants_load_early_and_allies_keep_their_models(self):
         game,bots,squads,_,population=setup(63)
         bots.keep_loaded=True

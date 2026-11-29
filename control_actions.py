@@ -47,6 +47,7 @@ class ControlSession:
         self.gameplay = gameplay
         self.vehicle_template = vehicle_template
         self.vehicles = {}
+        self.bot_drivers = {}
         self.next_vehicle_uid=TYPED_VEHICLE_UID+0x1000
         self.peer_positions = {}
         self.bot_ai=None
@@ -199,11 +200,12 @@ class ControlSession:
         self.next_vehicle_uid+=1
         return [(0x654b, body)] + car.initialize_vehicle_once()
 
-    def find_exit(self,car):
+    def find_exit(self,car,angle=None):
         visibility=self.exit_visibility
         if visibility is None:return None
         x,y,z=car.vehicle_position
-        angle=self.entry_side if self.entry_side is not None else 0.
+        if angle is None:
+            angle = self.entry_side if self.entry_side is not None else 0.
         # Check the side used to enter first, then other sides of the parked car.
         for radius in (270,350):
             for offset in (0,1,-1,2,-2,3,-3,4):
@@ -245,6 +247,11 @@ class ControlSession:
             return None
         if message == 0x6541 and game.seated:
             return []
+        if car.vehicle_uid in self.bot_drivers:
+            if message == 0x6541 and len(body) in (12, 20):
+                seat = struct.unpack_from('>I', body, 8)[0] or 1
+                return [car.board_notice(game.actor_uid, seat, error=1)]
+            return []
         car.player_position = game.player_position
         was_driving = self.active_vehicle==car.vehicle_uid and car.seated and car.seat==1
         if message==0x6541 and self.client_boarding and len(body) in (12,20):
@@ -258,8 +265,7 @@ class ControlSession:
             # Do not turn a stale walking keyframe into an invented position.
             self.last_board_event=dict(uid=hex(car.vehicle_uid),config=car.vehicle_config,
                 accepted=ready,last_keyframe_distance_cm=round(math.dist(game.player_position,car.vehicle_position)))
-            replies=(car.board(seat) if ready else [(0x6542,struct.pack('>QIIQII3iB',
-                car.vehicle_uid,car.vehicle_config,0,game.actor_uid,seat,1,*car.vehicle_position,0))])
+            replies = car.board(seat) if ready else [car.board_notice(game.actor_uid, seat, error=1)]
         elif message==0x6543 and car.seated and len(body) in (1,9):
             position=self.find_exit(car)
             replies=car.leave(position=position)

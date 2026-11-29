@@ -14,14 +14,19 @@ from offline_bots import PEER_TICK_MS,peer_clock,peer_locomotion
 from offline_combat import death_packet,hit_feedback
 from offline_peer_messages import peer_equipment,peer_facing,peer_fire
 from offline_armour import absorb_bullet,local_region
+from offline_bot_driving import BotDriving
 from offline_bot_inventory import BotInventory
 from offline_bot_navigation import local_route
 from offline_inventory import WEAPON_TEMPLATE
 from offline_items import SPAWNABLE_EXTRA_ITEMS
 from offline_medicine import MEDICINES
+from offline_throwables import throw_effect
+from offline_visibility import StaticVisibility
 from offline_weapons import WEAPONS, magazine_capacity
 
 BOT_COMBAT_RESERVE=120
+SMOKE_GRENADE = 50002
+SMOKE_RADIUS = 600
 
 
 @dataclass(frozen=True)
@@ -105,6 +110,17 @@ class Brain:
     blocked_since:float|None=None
 
 
+@dataclass
+class RescueSmoke:
+    knocked_at: float
+    lands_at: float
+    expires_at: float
+    position: tuple
+    owner: int
+    serial: int
+    detonated: bool = False
+
+
 class BotAI:
     ACTIVE_SLICE_SECONDS=.012
     WARMUP=8.
@@ -159,6 +175,9 @@ class BotAI:
         self.actor_updates = {}
         self.zone_update_at = 0.
         self.navigation_available = True
+        self.rescue_smokes = {}
+        self.smoke_serial = 0x80000000
+        self.driving = BotDriving(population, bots, visibility) if getattr(population, 'control', None) else None
         bots.external_motion=True
         bots.motion_tick=self.motion_tick
         population.peer_visibility=visibility
@@ -563,11 +582,19 @@ class BotAI:
             distance = math.dist(point, feet)
             if 100 <= distance <= self.RIVAL_DISTANCE:
                 nearby.append((distance, other, (*feet[:2], feet[2] + 90)))
-        sight = getattr(self.visibility, 'sight_clear', self.visibility.clear)
         for _, other, target in sorted(nearby)[:3]:
-            if sight(origin, target):
+            if self.sight_clear(origin, target):
                 return other
         return None
+
+    def sight_clear(self, origin, target):
+        for smoke in self.rescue_smokes.values():
+            if not smoke.detonated:
+                continue
+            center = (*smoke.position[:2], smoke.position[2] + 125)
+            if StaticVisibility.distance_to_segment(center, origin, target) <= SMOKE_RADIUS:
+                return False
+        return getattr(self.visibility, 'sight_clear', self.visibility.clear)(origin, target)
 
     def damage_rival(self, shooter, victim, weapon):
         if self.bots.same_team(shooter,victim):return []
@@ -587,7 +614,8 @@ class BotAI:
             return []
         self.offscreen_at = now + .17
         hidden = [uid for uid,actor in self.bots.actors.items() if not self.bots.visible(uid)
-                  and not actor.get('zone_running') and self.rival_ready(uid, now)]
+                  and not actor.get('zone_running') and not actor.get('vehicle_config')
+                  and self.rival_ready(uid, now)]
         if not hidden:
             return []
         start = self.offscreen_cursor % len(hidden)
@@ -636,14 +664,36 @@ class BotAI:
                 return self.stop_walking(brain.uid)
         brain.phase='follow_squad'
         brain.loot_entity=None
+        if self.bots.visible(brain.uid):
+            driving = self.drive_towards(brain, destination, now, dt)
+            if driving is not None:
+                return driving
         return self.walk_towards(brain.uid,destination,dt,speed=self.RUN_SPEED)
+
+    def drive_towards(self, brain, destination, now, dt):
+        if self.driving is None or self.mode != 'combat':
+            return None
+        uid = brain.uid
+        car = self.driving.approach(uid, destination, now)
+        if car is None:
+            return None
+        if math.dist(self.bots.actors[uid]['position'], car.vehicle_position) > 430:
+            brain.phase = 'approach_vehicle'
+            return self.walk_towards(uid, car.vehicle_position, dt, speed=self.RUN_SPEED, arrival=290)
+        replies = self.driving.board(uid, car, destination, now)
+        if not replies:
+            return None
+        brain.phase = 'drive_vehicle'
+        brain.opponent = None
+        self.events.append(dict(action='bot_started_driving', uid=uid, vehicle_uid=car.vehicle_uid))
+        return self.stop(brain) + replies
 
     def offscreen_squads(self, now):
         if self.squads is None or now<self.squad_move_at:return []
         self.squad_move_at=now+.5
         hidden=[uid for uid,actor in self.bots.actors.items() if not self.bots.visible(uid)
                 and self.bots.vitals[uid].current and not actor.get('airborne')
-                and not actor.get('zone_running')]
+                and not actor.get('zone_running') and not actor.get('vehicle_config')]
         if not hidden:return []
         start=self.squad_move_cursor%len(hidden)
         self.squad_move_cursor+=8
@@ -673,6 +723,36 @@ class BotAI:
         brain.opponent=None
         brain.target=None
         replies=self.stop(brain)
+        smoke = self.rescue_smokes.get(target)
+        knocked_at = self.squads.health(target).downed_at
+        origin = self.bots.actors[brain.uid]['position']
+        landing = self.squads.position(target)
+        if (brain.kit is not None and brain.uid not in self.squads.rescues
+                and (smoke is None or smoke.knocked_at != knocked_at)
+                and math.dist(origin, landing) <= 1400
+                and self.visibility.clear((*origin[:2], origin[2] + 135), (*landing[:2], landing[2] + 120))):
+            items = brain.kit.inventory.items
+            key = next((key for key, item in items.items() if item.template == SMOKE_GRENADE and item.count), None)
+            if key is not None:
+                item = items[key]
+                if item.count == 1:
+                    del items[key]
+                else:
+                    items[key] = replace(item, count=item.count - 1)
+                position = tuple(map(round, landing))
+                smoke = RescueSmoke(knocked_at, now + .8, now + 15, position, brain.uid, self.smoke_serial)
+                self.smoke_serial = (self.smoke_serial + 1) & 0xffffffff
+                self.rescue_smokes[target] = smoke
+                release = (*origin[:2], origin[2] + 135)
+                direction = (landing[0] - origin[0], landing[1] - origin[1], 240)
+                speed = max(450, round(math.hypot(*direction) / .8))
+                replies.append((0x1006, struct.pack('>IIQ3iB3iBI', SMOKE_GRENADE, smoke.serial, brain.uid,
+                                                    *map(round, release), 0, *map(round, direction), 0, speed)))
+                self.events.append(dict(action='bot_rescue_smoke',uid=brain.uid,target_uid=target,position=position))
+        if smoke is not None and smoke.knocked_at == knocked_at and not smoke.detonated:
+            brain.phase = 'rescue_squad'
+            replies.extend(self.walk_towards(brain.uid, landing, dt, speed=self.RUN_SPEED, arrival=180))
+            return replies
         if self.squads.start_rescue(brain.uid,target,now):
             brain.phase='reviving'
             replies.extend(self.stop_walking(brain.uid,crouch=True))
@@ -697,7 +777,8 @@ class BotAI:
         if self.bots.zones is None or not self.bots.streamed or now<self.zone_update_at:return
         self.zone_update_at=now+.5
         for uid,actor in self.bots.actors.items():
-            if self.bots.visible(uid) or actor.get('airborne') or not self.bots.vitals[uid].current:
+            if (self.bots.visible(uid) or actor.get('airborne') or actor.get('vehicle_config')
+                    or not self.bots.vitals[uid].current):
                 continue
             x,y,z=actor['position']
             target=self.zone_destination(actor,now)
@@ -726,6 +807,14 @@ class BotAI:
         self.navigation_available=True
         g=self.game
         replies=self.squads.tick(now) if self.squads else []
+        if self.driving is not None and self.driving.trips:
+            replies.extend(self.driving.tick(now, self.motion_tick(now), self.mode == 'combat'))
+        for target, smoke in tuple(self.rescue_smokes.items()):
+            if now >= smoke.expires_at:
+                del self.rescue_smokes[target]
+            elif not smoke.detonated and now >= smoke.lands_at:
+                smoke.detonated = True
+                replies.append(throw_effect(SMOKE_GRENADE, smoke.serial, smoke.position, smoke.owner))
         retry=self.last_retries!=self.bots.retries
         self.last_retries=self.bots.retries
         fresh=(g.actor_ready and not g.seated and g.vitals.current>0 and g.has_fresh_self_position(now))
@@ -752,7 +841,7 @@ class BotAI:
         for index,(uid,actor) in enumerate(actors):
             if sliced and index and time.perf_counter()>=deadline:break
             self.active_cursor+=1
-            if actor.get('airborne'):
+            if actor.get('airborne') or actor.get('vehicle_config'):
                 continue
             if sliced:
                 previous=self.actor_updates.get(uid)
@@ -812,7 +901,9 @@ class BotAI:
                 brain.target=brain.last_known=brain.opponent=None
                 brain.sense_at=0
                 actor['zone_running']=True
-                replies.extend(self.walk_towards(uid,zone_destination,dt,speed=self.RUN_SPEED,arrival=5))
+                driving = self.drive_towards(brain, zone_destination, now, dt)
+                replies.extend(driving if driving is not None else
+                               self.walk_towards(uid,zone_destination,dt,speed=self.RUN_SPEED,arrival=5))
                 continue
             if actor.pop('zone_running',False):
                 actor['origin']=point
@@ -857,13 +948,12 @@ class BotAI:
             origin=(point[0],point[1],point[2]+150)
             # Local torso aim, consistent with the coarse body capsule and
             # armour region. Exact pose-dependent bones remain pending.
-            sight=getattr(self.visibility,'sight_clear',self.visibility.clear)
             if now>=brain.sense_at:
                 brain.sense_at=now+.2
                 target=(*g.player_position[:2],g.player_position[2]+90)
                 opponent = None
                 if (active and g.vitals.current and not self.bots.same_team(uid,g.actor_uid)
-                        and math.dist(point, g.player_position) <= self.DETECT_DISTANCE and sight(origin, target)):
+                        and math.dist(point, g.player_position) <= self.DETECT_DISTANCE and self.sight_clear(origin, target)):
                     opponent = g.actor_uid
                 elif can_fight_rivals and now >= brain.rival_at:
                     opponent = self.find_rival(uid, point, origin, now)
@@ -959,7 +1049,7 @@ class BotAI:
             aim=brain.target
             is_player = brain.opponent == g.actor_uid
             fire_distance = self.FIRE_DISTANCE if is_player else self.RIVAL_DISTANCE
-            if aim is None or math.dist(origin,aim)<1 or distance>fire_distance or not self.visibility.clear(origin,aim):
+            if aim is None or math.dist(origin,aim)<1 or distance>fire_distance or not self.sight_clear(origin,aim):
                 brain.phase='search'
                 continue
             if self.bots.streamed and sum(other.firing is not None and now<other.stop_at

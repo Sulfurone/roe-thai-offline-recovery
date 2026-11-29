@@ -430,7 +430,7 @@ class WorldPopulation:
         self.auto_vehicle_ids.intersection_update(self.control.vehicles)
         for uid in sorted(self.auto_vehicle_ids):
             car=self.control.vehicles[uid]
-            if (uid!=self.control.active_vehicle and not car.seated
+            if (uid!=self.control.active_vehicle and not car.seated and uid not in self.control.bot_drivers
                     and math.dist(position[:2],car.vehicle_position[:2])>self.UNLOAD_DISTANCE):
                 replies.append((0x654c,struct.pack('>Q',uid)))
                 del self.control.vehicles[uid]
