@@ -624,7 +624,7 @@ class BotAI:
                 if self.squads:self.squads.report(brain.uid,opponent,brain.last_known,now)
         if brain.opponent==g.actor_uid and active:
             feet=g.player_position
-        elif brain.opponent is not None and rivals and self.rival_ready(brain.opponent,now):
+        elif brain.opponent is not None and rivals and self.rival_ready(brain.opponent,now,observer=brain.uid):
             feet=self.bots.actors[brain.opponent]['position']
         else:
             feet=None
@@ -802,15 +802,17 @@ class BotAI:
             self.events.append(dict(action='bot_looted',uid=brain.uid,entity=stack.entity,template=stack.item.template))
         return replies
 
-    def rival_ready(self, uid, now):
+    def rival_ready(self, uid, now, *, observer=None):
         actor = self.bots.actors.get(uid)
+        shooter=uid if observer is None else observer
+        grace=self.WARMUP if self.bots.same_team(shooter,self.game.actor_uid) else self.RIVAL_GRACE
         return (actor is not None and not actor.get('airborne') and self.bots.vitals[uid].current
-                and now >= actor.get('landed_at', actor.get('created', now)) + self.RIVAL_GRACE)
+                and now >= actor.get('landed_at', actor.get('created', now)) + grace)
 
     def find_rival(self, uid, point, origin, now):
         nearby = []
         for other, actor in self.bots.actors.items():
-            if other == uid or self.bots.same_team(uid,other) or not self.rival_ready(other, now):
+            if other == uid or self.bots.same_team(uid,other) or not self.rival_ready(other,now,observer=uid):
                 continue
             feet = actor['position']
             distance = math.dist(point, feet)
@@ -901,9 +903,9 @@ class BotAI:
             point=actor['position']
             origin=(*point[:2],point[2]+150)
             follows_player=self.squads and self.squads.follows_player(uid)
-            if (self.outside_circle(point,zone) and not follows_player
-                    or follows_player and (self.squads.waypoint_destination(now) is not None
-                                           or self.squads.follow_destination(uid,now) is not None)):
+            pickup_pending=(follows_player and self.driving is not None
+                            and self.driving.pickup_vehicle(uid,now) is not None)
+            if pickup_pending or not follows_player and self.outside_circle(point,zone):
                 brain.opponent=None
                 brain.visible=False
                 brain.last_known=None
@@ -972,7 +974,7 @@ class BotAI:
                 replies.extend(self.damage_rival(uid, victim, brain.weapon))
         return replies
 
-    def follow_squad(self, brain, now, dt):
+    def follow_squad(self, brain, now, dt, *, engaging=False):
         follows_player=self.squads and self.squads.follows_player(brain.uid)
         if follows_player and self.driving is not None:
             car=self.driving.pickup_vehicle(brain.uid,now)
@@ -983,6 +985,10 @@ class BotAI:
                     return self.stop_firing(brain)+board
                 return self.walk_towards(brain.uid,car.vehicle_position,dt,speed=self.RUN_SPEED,arrival=300)
         if follows_player:
+            # A visible enemy can interrupt formation movement and Q orders.
+            # The order remains available once the fight is over.
+            if engaging:
+                return None
             destination=self.squads.waypoint_destination(now)
             if destination is not None:
                 brain.phase='follow_waypoint'
@@ -1051,7 +1057,9 @@ class BotAI:
             if (packets is None and (self.squads.follows_player(uid)
                     or self.zone_destination(actor,now) is None
                     and not self.offscreen_engaged(uid) and not brain.heal_at and not brain.reload_at)):
-                packets=self.follow_squad(brain,now,elapsed)
+                engaging=(brain.visible and brain.opponent is not None
+                          and self.rival_ready(brain.opponent,now,observer=uid))
+                packets=self.follow_squad(brain,now,elapsed,engaging=engaging)
             if packets:
                 # Remote movement remains server-side outside client interest;
                 # door state changes must still reach the player.
@@ -1461,7 +1469,7 @@ class BotAI:
                 brain.phase='search'
                 replies.extend(self.stop_walking(uid))
             if follows_player:
-                following=self.follow_squad(brain,now,dt)
+                following=self.follow_squad(brain,now,dt,engaging=visible and distance<=self.RIVAL_DISTANCE)
                 if following is not None:
                     actor.pop('zone_running',None)
                     replies.extend(following)

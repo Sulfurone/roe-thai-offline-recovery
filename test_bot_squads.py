@@ -297,6 +297,8 @@ class SquadTests(unittest.TestCase):
         from types import SimpleNamespace
         game,bots,_,ai,_=setup()
         uid=bots.FIRST_UID
+        for enemy in range(uid+3,uid+7):
+            bots.actors[enemy]['position']=(160000,160000,6505)
         bots.zones=SimpleNamespace(migration_target=lambda *_:SimpleNamespace(x=120000,y=121000,radius=500))
         ai.previous_tick=100
         ai.brain_for(uid,100)
@@ -471,6 +473,47 @@ class SquadTests(unittest.TestCase):
         self.assertGreater(moved,0)
         self.assertLessEqual(moved,ai.RUN_SPEED*.5+1)
         self.assertTrue(any(mid==0x25 for mid,_ in packets))
+
+    def test_allies_attack_visible_enemies_while_following_or_on_a_waypoint_order(self):
+        for detailed in (True,False):
+            for order in ('follow','move_to_ping','hold_at_ping'):
+                with self.subTest(detailed=detailed,order=order):
+                    game,bots,squads,ai,_=setup()
+                    ally=bots.FIRST_UID
+                    enemy=ally+3
+                    ai.AIM_SECONDS=ai.AIM_ERROR_DEGREES=0
+                    ai.WARMUP=5
+                    start=(125000,120000,6505)
+                    bots.actors[ally].update(position=start,landed_at=94)
+                    bots.actors[enemy].update(position=(126500,120000,6505),landed_at=94)
+                    ai.brain_for(ally,94)
+                    for uid in range(enemy+1,enemy+4):
+                        bots.actors[uid]['position']=(160000,160000,6505)
+                    if not detailed:
+                        bots.active.discard(ally)
+                    if order!='follow':
+                        mark=(125000,125000,6505) if order=='move_to_ping' else start
+                        body=struct.pack('>3iB3iB3iB',*game.player_position,0,*mark,0,*mark,0)
+                        squads.handle(0xd7a,body,100)
+
+                    packets=[]
+                    hits=[]
+                    for now in (100,100.25,100.5):
+                        packets.extend(ai.tick(now))
+                        hits.extend(event for event in ai.events if event['action']=='bot_peer_hit'
+                                    and event['shooter_uid']==ally)
+                    self.assertTrue(any(hit['target_uid']==enemy for hit in hits))
+                    self.assertEqual(bots.actors[ally]['position'],start)
+                    if detailed:
+                        self.assertTrue(any(mid==0x11d4 and body[-1]==0
+                                            and struct.unpack_from('>Q',body)[0]==ally for mid,body in packets))
+
+                    bots.actors[enemy]['position']=(160000,160000,6505)
+                    ai.tick(101)
+                    ai.tick(101.5)
+                    expected_phase='follow_squad' if order=='follow' else 'follow_waypoint'
+                    self.assertEqual(ai.brains[ally].phase,expected_phase)
+                    self.assertEqual(bots.actors[ally]['position']==start,order=='hold_at_ping')
 
     def test_only_fresh_observations_are_shared_and_friends_cannot_be_reported(self):
         game,bots,squads,_,_=setup()
