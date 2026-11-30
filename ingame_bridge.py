@@ -59,6 +59,8 @@ class IngameMailbox:
                     command=dict(action=action,mode=ident)
                 elif action=='bot_settings':
                     command=dict(action=action,damage=ident,accuracy=value)
+                    if distance:
+                        command['zone_pursuit']=2-distance
                 elif action=='time':
                     command=dict(action=action,hour=ident)
                 else:
@@ -77,7 +79,7 @@ class IngameMailbox:
         body = f'token={self.token}\nready={int(snapshot["ready"])}\nseq={seq}\nstatus={status}\nmessage={message}\n'
         for field in ('connected','seated','weapons_enabled','vehicles_enabled','clock_enabled','clock_synced'):
             body+=f'{field}={int(snapshot.get(field,False))}\n'
-        for field in ('hour','bot_damage','bot_accuracy'):
+        for field in ('hour','bot_damage','bot_accuracy','bot_zone_pursuit'):
             value=snapshot.get(field)
             if value is not None:
                 body+=f'{field}={value}\n'

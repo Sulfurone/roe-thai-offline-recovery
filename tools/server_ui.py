@@ -143,9 +143,11 @@ class MatchControls:
 
         damage=self.number(bots,('对玩家伤害（每发）','Damage to player per hit'),BotAI.DAMAGE,0,MAX_BOT_DAMAGE)
         accuracy=self.number(bots,('瞄准准度（0–100）','Aim accuracy (0–100)'),BotAI.ACCURACY,0,MAX_BOT_ACCURACY)
+        pursuit=tk.IntVar(bots,value=1)
+        self.row(bots,('进圈后追击（400 米）','Pursue in zone (400 m)'),ttk.Checkbutton(bots,variable=pursuit))
         self.action(bots,('应用人机设置','Apply bot settings'),'bot_settings',
-                    lambda:dict(damage=int(damage.get()),accuracy=int(accuracy.get())))
-        self.settings_entries={'hour':hour,'bot_damage':damage,'bot_accuracy':accuracy}
+                    lambda:dict(damage=int(damage.get()),accuracy=int(accuracy.get()),zone_pursuit=pursuit.get()))
+        self.settings_entries={'hour':hour,'bot_damage':damage,'bot_accuracy':accuracy,'bot_zone_pursuit':pursuit}
         self.detail=tk.Label(parent,bg=PANEL,fg=MUTED,font=(FONT,9),anchor='w',
                              justify='left',wraplength=375)
         self.detail.pack(fill='x',padx=12,pady=(4,8))

@@ -145,6 +145,7 @@ class BotAI:
     MAX_SIMULTANEOUS_SHOOTERS=2
     RELOAD_SECONDS=3.
     DETECT_DISTANCE=14000
+    ZONE_PURSUIT_DISTANCE=40000
     FIRE_DISTANCE=11000
     WALK_SPEED=220
     RUN_SPEED=720  # Original standing sprint speed from the client's movement reports.
@@ -153,7 +154,7 @@ class BotAI:
     ARRIVAL_DISTANCE=100
     PATROL_RADIUS=1200
     PATROL_WAYPOINTS=8
-    DAMAGE=55
+    DAMAGE=70
     ACCURACY=50
     RIVAL_DAMAGE = 45
     RIVAL_GRACE = 20.
@@ -178,6 +179,7 @@ class BotAI:
         self.mode=mode
         self.bullet_damage=self.DAMAGE
         self.accuracy=self.ACCURACY
+        self.zone_pursuit=True
         seed=getattr(population,'seed',1)
         self.rng=random.Random(seed)
         self.loadouts=bot_loadouts(bots,seed)
@@ -526,20 +528,33 @@ class BotAI:
             brain.search_step=-1
             break
 
-    def enemy_in_sight(self,uid,point,now,active,rivals):
+    def can_pursue_in_zone(self,uid,point,zone):
+        return (self.zone_pursuit and self.mode=='combat' and zone is not None
+                and not self.bots.same_team(uid,self.game.actor_uid)
+                and math.hypot(point[0]-zone.x,point[1]-zone.y)<=zone.radius)
+
+    def enemy_in_sight(self,uid,point,now,active,rivals,*,player_range=None):
         g=self.game
         origin=(*point[:2],point[2]+150)
-        if (active and not self.bots.same_team(uid,g.actor_uid)
-                and math.dist(point,g.player_position)<=self.DETECT_DISTANCE
-                and self.sight_clear(origin,(*g.player_position[:2],g.player_position[2]+90),close_smoke=True)):
+        player_range=self.DETECT_DISTANCE if player_range is None else player_range
+        player_distance=math.dist(point,g.player_position)
+        player_target=active and not self.bots.same_team(uid,g.actor_uid) and player_distance<=player_range
+        target=(*g.player_position[:2],g.player_position[2]+90)
+        if (player_target and player_distance<=self.DETECT_DISTANCE
+                and self.sight_clear(origin,target,close_smoke=True)):
             return g.actor_uid
-        return self.find_rival(uid,point,origin,now) if rivals else None
+        rival=self.find_rival(uid,point,origin,now) if rivals else None
+        if (rival is None and player_target and player_distance>self.DETECT_DISTANCE
+                and self.sight_clear(origin,target,close_smoke=True)):
+            return g.actor_uid
+        return rival
 
-    def observe(self,brain,point,now,active,rivals):
+    def observe(self,brain,point,now,active,rivals,player_range):
         g=self.game
         if now>=brain.sense_at:
-            brain.sense_at=now+.2
-            opponent=self.enemy_in_sight(brain.uid,point,now,active,rivals)
+            distant=math.dist(point,g.player_position)>self.DETECT_DISTANCE
+            brain.sense_at=now+(.6 if active and distant and player_range>self.DETECT_DISTANCE else .2)
+            opponent=self.enemy_in_sight(brain.uid,point,now,active,rivals,player_range=player_range)
             if opponent!=brain.opponent:
                 brain.phase='search'
                 brain.target=None
@@ -559,7 +574,8 @@ class BotAI:
         else:
             feet=None
         distance=math.dist(point,feet) if feet is not None else math.inf
-        return feet,distance,brain.visible and distance<=self.DETECT_DISTANCE
+        limit=player_range if brain.opponent==g.actor_uid else self.DETECT_DISTANCE
+        return feet,distance,brain.visible and distance<=limit
 
     def damage_player(self,uid,impact,weapon=WEAPON_TEMPLATE):
         if self.bots.same_team(uid,self.game.actor_uid):return []
@@ -1030,6 +1046,15 @@ class BotAI:
         radius=zone.radius-min(4500,zone.radius*.30)
         return math.hypot(point[0]-zone.x,point[1]-zone.y)<=radius
 
+    @staticmethod
+    def zone_pursuit_destination(point, zone):
+        dx,dy=point[0]-zone.x,point[1]-zone.y
+        distance=math.hypot(dx,dy)
+        if distance<=zone.radius:
+            return point
+        radius=zone.radius-min(300,zone.radius*.10)
+        return zone.x+dx*radius/distance,zone.y+dy*radius/distance,point[2]
+
     def zone_goal(self, point, zone):
         if zone is None:return None
         center=(zone.x,zone.y)
@@ -1190,19 +1215,20 @@ class BotAI:
                             or player_ready_at is not None and now >= player_ready_at)
         rivals = self.mode == 'combat' and self.bots.count > 1
         actors=tuple(self.bots.active_actors())
+        zone=self.bots.zones.migration_target(now) if self.bots.zones is not None else None
         if self.bots.keep_loaded:
             surface_actors=[]
             for uid,actor in actors:
                 if actor.get('airborne'):
                     continue
                 distance=math.dist(actor['position'][:2],g.player_position[:2])
-                if distance<=self.DETAIL_RANGE:
+                if (distance<=self.DETAIL_RANGE or active and distance<=self.ZONE_PURSUIT_DISTANCE
+                        and self.can_pursue_in_zone(uid,actor['position'],zone)):
                     ally=self.bots.same_team(uid,g.actor_uid)
                     retained=self.detailed is not None and uid in self.detailed
                     surface_actors.append((not ally,distance-(1200 if retained else 0),uid,actor))
             nearby=sorted(surface_actors)[:self.DETAIL_LIMIT]
             self.detailed={uid for _,_,uid,_ in nearby}
-        zone=self.bots.zones.migration_target(now) if self.bots.zones is not None else None
         if not settling and self.zone_navigation is not None and zone is not None and self.mode!='target':
             self.zone_navigation.prepare((zone.x,zone.y))
             self.zone_navigation.advance()
@@ -1268,11 +1294,13 @@ class BotAI:
                 replies.extend(self.stop(brain))
                 brain.phase='downed' if self.bots.vitals[uid].downed else 'dead'
                 continue
-            zone_destination=self.zone_destination(actor,now) if self.mode!='target' else None
             point=actor['position']
+            zone_destination=self.zone_goal(point,zone) if self.mode!='target' else None
+            pursuing_zone=self.can_pursue_in_zone(uid,point,zone)
+            player_range=self.ZONE_PURSUIT_DISTANCE if pursuing_zone else self.DETECT_DISTANCE
             ready=(self.mode=='combat' and now-brain.created>=self.WARMUP
                    and not self.in_water(point))
-            feet,distance,visible=(self.observe(brain,point,now,active,can_fight_rivals)
+            feet,distance,visible=(self.observe(brain,point,now,active,can_fight_rivals,player_range)
                                    if ready and (active or can_fight_rivals) else (None,math.inf,False))
             if ready and not visible:
                 if now-brain.contact_at>self.MEMORY_SECONDS or (zone_destination is not None
@@ -1280,7 +1308,7 @@ class BotAI:
                     brain.last_known=None
                 self.investigate_shot(brain,point,now)
             investigating=ready and brain.contact_phase=='investigate' and brain.last_known is not None
-            rescue=self.rescue_teammate(brain,now,dt,threatened=visible)
+            rescue=self.rescue_teammate(brain,now,dt,threatened=visible and distance<=self.DETECT_DISTANCE)
             if rescue is not None:
                 replies.extend(rescue)
                 continue
@@ -1402,7 +1430,10 @@ class BotAI:
             if distance>fire_distance:
                 brain.phase='chase'
                 brain.target=None
-                replies.extend(self.walk_towards(uid,brain.last_known,dt,speed=self.RUN_SPEED))
+                destination=brain.last_known
+                if is_player and pursuing_zone:
+                    destination=self.zone_pursuit_destination(destination,zone)
+                replies.extend(self.walk_towards(uid,destination,dt,speed=self.RUN_SPEED))
                 continue
             if (self.bots.streamed and brain.phase=='cooldown' and now<brain.deadline
                     and brain.firing is None and distance>900):

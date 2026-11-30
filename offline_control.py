@@ -49,10 +49,13 @@ def validate_command(data):
         if set(data)-{'action','mode'}:raise ValueError('未知机器人参数')
         return dict(action=action,mode=integer(data,'mode',0,2))
     if action == 'bot_settings':
-        if set(data) - {'action','damage','accuracy'}:
+        if set(data) - {'action','damage','accuracy','zone_pursuit'}:
             raise ValueError('未知人机设置参数')
-        return dict(action=action, damage=integer(data,'damage',0,MAX_BOT_DAMAGE),
-                    accuracy=integer(data,'accuracy',0,MAX_BOT_ACCURACY))
+        command=dict(action=action, damage=integer(data,'damage',0,MAX_BOT_DAMAGE),
+                     accuracy=integer(data,'accuracy',0,MAX_BOT_ACCURACY))
+        if 'zone_pursuit' in data:
+            command['zone_pursuit']=integer(data,'zone_pursuit',0,1)
+        return command
     if action == 'time':
         if set(data) - {'action','hour'}:
             raise ValueError('未知游戏时间参数')

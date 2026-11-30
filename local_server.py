@@ -848,7 +848,7 @@ def main():
                     if ai is not None:
                         bots.death_parcel = parcels.drop
                         if bot_settings is not None:
-                            ai.bullet_damage,ai.accuracy=bot_settings
+                            ai.bullet_damage,ai.accuracy,ai.zone_pursuit=bot_settings
                     if control_session is not None:control_session.bot_ai=ai
                     if control_session is not None and combat is not None:
                         from offline_vehicle_impacts import VehicleImpacts
@@ -1050,7 +1050,7 @@ def main():
                                 elif environment is not None and not environment.sent:
                                     environment.hour = item['hour']
                             if item['action'] == 'bot_settings':
-                                bot_settings=ai.bullet_damage,ai.accuracy
+                                bot_settings=ai.bullet_damage,ai.accuracy,ai.zone_pursuit
                             if item['action']=='weather' and match_weather is not None:
                                 match_weather.manual(time.monotonic(),item['weather_id'],item['transition'])
                             control.finish(item['id'], 'sent', description)
