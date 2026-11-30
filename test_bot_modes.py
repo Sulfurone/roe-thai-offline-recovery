@@ -225,7 +225,7 @@ class BotModeTests(unittest.TestCase):
             packets=ai.tick(now)
             if any(mid==0x11d4 and not body[-1] for mid,body in packets):
                 self.assertLessEqual(before,ai.FIRE_DISTANCE)
-                self.assertEqual(game.vitals.current,930)
+                self.assertEqual(game.vitals.current,880)
                 break
         else:
             self.fail('The bot never fired after closing the distance')

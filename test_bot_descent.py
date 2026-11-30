@@ -180,9 +180,11 @@ class BotDescentTests(unittest.TestCase):
             bots.actors[uid]=dict(position=(120000,120000,6505),landed_at=100)
         self.assertFalse(ai.rival_ready(victim,100+ai.RIVAL_GRACE-.1))
         self.assertTrue(ai.rival_ready(victim,100+ai.RIVAL_GRACE))
-        for _ in range(12):
+        for _ in range(11):
             ai.damage_rival(shooter,victim,10201)
-        self.assertEqual(bots.vitals[victim].current,1000-12*ai.RIVAL_DAMAGE)
+        self.assertEqual(bots.vitals[victim].current,10)
+        ai.damage_rival(shooter,victim,10201)
+        self.assertFalse(bots.vitals[victim].alive)
         self.assertEqual(game.vitals.current,1000)
 
     def test_full_roster_leaves_the_plane_and_lands_without_player_ground_spawn(self):

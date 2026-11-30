@@ -681,9 +681,9 @@ class IngameSessionTests(unittest.TestCase):
                         self.assertTrue(motion_clocks)
                         roster=combats[0].bots
                         roster.actors[bot_uid]['position']=(326000,271700,6500)
-                        games[0].vitals.current=110
+                        games[0].vitals.current=240
                         if armour:
-                            games[0].inventory.items[1,12]=Item(20,201002,0x100120,1,durability=24)
+                            games[0].inventory.items[1,12]=Item(20,201002,0x100120,1,durability=72)
                             games[0].inventory.next_uid=max(games[0].inventory.next_uid,0x100121)
                         hp=[];firing=[];feedback=[];dead=None;conditions=[];native_messages=[]
                         deadline=time.monotonic()+5
@@ -709,11 +709,11 @@ class IngameSessionTests(unittest.TestCase):
                                 conditions.append(struct.unpack_from('>I',body,34)[0])
                             else:self.assertIn(mid,(0x547,0x25,0x30))
                         client.settimeout(4)
-                        self.assertEqual(hp,[77,24,0] if armour else [55,0])
+                        self.assertEqual(hp,[168,72,0] if armour else [120,0])
                         self.assertEqual(firing,[0,1]*(3 if armour else 2))
                         self.assertEqual(len(feedback),3 if armour else 2)
                         if armour:
-                            self.assertEqual(conditions,[2,0])
+                            self.assertEqual(conditions,[24,0])
                             self.assertEqual(games[0].inventory.items[1,12].durability,0)
                         self.assertEqual(dead,struct.pack('>IQ',0,256))
                         self.assertEqual(ais[0].brains[bot_uid].magazine,27 if armour else 28)
@@ -823,7 +823,7 @@ class IngameSessionTests(unittest.TestCase):
             if ai and not parcel:
                 rows=[json.loads(line) for line in output.getvalue().splitlines() if line.startswith('{')]
                 changes=[r for r in rows if r.get('event')=='bot_ai' and r.get('action')=='player_hit']
-                self.assertEqual([r['current'] for r in changes],[77,24,0] if armour else [55,0])
+                self.assertEqual([r['current'] for r in changes],[168,72,0] if armour else [120,0])
             if cancel_medicine:
                 rows=[json.loads(line) for line in output.getvalue().splitlines() if line.startswith('{')]
                 cancelled=[r for r in rows if r.get('event')=='medicine_cancelled']
