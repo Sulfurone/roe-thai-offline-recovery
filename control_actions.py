@@ -93,7 +93,6 @@ class ControlSession:
                     bot_damage=self.bot_ai.bullet_damage if self.bot_ai else None,
                     bot_rival_damage=self.bot_ai.rival_damage if self.bot_ai else None,
                     bot_accuracy=self.bot_ai.accuracy if self.bot_ai else None,
-                    bot_zone_pursuit=int(self.bot_ai.zone_pursuit) if self.bot_ai else None,
                     bots_total=bots.count if bots else 0,
                     bots_alive=sum(hp.current>0 for hp in bots.vitals.values()) if bots else 0,
                     round_state=self.round_result.state if self.round_result else None,
@@ -120,11 +119,8 @@ class ControlSession:
             if 'rival_damage' in command:
                 self.bot_ai.rival_damage=command['rival_damage']
             self.bot_ai.accuracy=command['accuracy']
-            if 'zone_pursuit' in command:
-                self.bot_ai.zone_pursuit=bool(command['zone_pursuit'])
-            pursuit='开启' if self.bot_ai.zone_pursuit else '关闭'
             return [], (f"对玩家 {self.bot_ai.bullet_damage} 点，人机互打 {self.bot_ai.rival_damage} 点，"
-                        f"准度 {self.bot_ai.accuracy}，进圈追击{pursuit}")
+                        f"准度 {self.bot_ai.accuracy}")
         if command['action'] == 'time':
             if not self.clock_enabled:raise ValueError('当前入口未同步游戏时钟')
             hour=command['hour']

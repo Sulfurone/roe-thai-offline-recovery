@@ -149,7 +149,7 @@ def find_client(root):
     return next((path for path in candidates if (path / 'Europa_Client.exe').is_file()), adjacent)
 
 
-def service_arguments(arguments, game, *, launcher_control=False):
+def service_arguments(arguments, game, *, launcher_control=False, initial_hour=None):
     arguments = list(arguments)
     if launcher_control:
         arguments = [arg for arg in arguments if arg not in
@@ -157,6 +157,11 @@ def service_arguments(arguments, game, *, launcher_control=False):
         arguments.append('--launcher-control')
     if '--world-collision-archives' in arguments:
         arguments[arguments.index('--world-collision-archives') + 1] = str(game / 'SFC')
+    if initial_hour is not None:
+        if '--environment-hour' in arguments:
+            arguments[arguments.index('--environment-hour') + 1] = str(initial_hour)
+        else:
+            arguments.extend(('--environment-hour', str(initial_hour)))
     return [*arguments, '--game-client-dir', str(game)]
 
 
@@ -210,6 +215,8 @@ def main():
                         help='End the server session when the desktop launcher closes its input pipe')
     parser.add_argument('--launcher-control', action='store_true',
                         help='Keep the control menu inside the desktop launcher')
+    parser.add_argument('--initial-hour', type=int, choices=range(24),
+                        help='Set the hour at the start of the first match')
     args = parser.parse_args()
     root = Path(__file__).resolve().parent
     try:
@@ -226,7 +233,8 @@ def main():
             env = {key: value for key, value in os.environ.items() if not key.upper().startswith('PYTHON')}
             env.update(PYTHONNOUSERSITE='1', PYTHONUTF8='1', PYTHONUNBUFFERED='1')
             command = [sys.executable, '-B', 'local_server.py',
-                       *service_arguments(manifest['service_args'], game, launcher_control=args.launcher_control)]
+                       *service_arguments(manifest['service_args'], game, launcher_control=args.launcher_control,
+                                          initial_hour=args.initial_hour)]
             if args.stop_on_stdin_close:
                 command.append('--stop-on-stdin-close')
             return subprocess.call(command, cwd=root / 'recovery', env=env,

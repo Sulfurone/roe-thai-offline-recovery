@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 import local_server
+from tools.portable_launcher import service_arguments
 from tpdu import decrypt,encrypt,frame,read_frame
 
 
@@ -23,8 +24,9 @@ class EnvironmentSessionTests(unittest.TestCase):
             with socket.socket() as reserved:
                 reserved.bind(('127.0.0.1',0))
                 port=reserved.getsockname()[1]
-            argv=['local_server.py','--seconds','8','--port',str(port),'--single-session',
-                  '--environment-hour','12','--environment-ready-delay','.05']
+            defaults=['--seconds','8','--port',str(port),'--single-session',
+                      '--environment-hour','12','--environment-ready-delay','.05']
+            argv=['local_server.py', *service_arguments(defaults, root, initial_hour=23)]
             errors=queue.Queue()
             output=io.StringIO()
 
@@ -71,7 +73,7 @@ class EnvironmentSessionTests(unittest.TestCase):
                     self.assertEqual(command,0)
                     packet=decrypt(cipher,bytes(16))
                     self.assertEqual(struct.unpack_from('>H',packet,4)[0],0x4816)
-                    self.assertEqual(struct.unpack_from('>I', packet, 10)[0], 12)
+                    self.assertEqual(struct.unpack_from('>I', packet, 10)[0], 23)
                     send(0x002a,struct.pack('>I3i',2,110,210,300))
                     client.settimeout(.15)
                     with self.assertRaises(socket.timeout):

@@ -204,9 +204,8 @@ class BotModeTests(unittest.TestCase):
         self.assertLess(actor['position'][0],far[0])
         self.assertTrue(actor['zone_running'])
 
-    def test_safe_zone_bot_pursues_from_400m_and_fires_only_at_normal_range(self):
+    def test_safe_zone_does_not_extend_player_detection_range(self):
         game,bots,ai,uid=setup()
-        ai.zone_pursuit=True
         bots.streamed=bots.keep_loaded=True
         bots.active.add(uid)
         actor=bots.actors[uid]
@@ -215,41 +214,15 @@ class BotModeTests(unittest.TestCase):
         zone=SimpleNamespace(x=start[0]-20000,y=start[1],radius=50000)
         bots.zones=SimpleNamespace(migration_target=lambda _:zone)
 
-        # The newly eligible actor lies beyond the usual detailed AI range.
         game.accept_self_position(player,100)
         ai.tick(100)
+        self.assertNotIn(uid,ai.detailed)
+        self.assertNotEqual(ai.brains[uid].opponent,game.actor_uid)
+        near=(start[0]-ai.DETECT_DISTANCE+10,start[1],start[2])
+        game.accept_self_position(near,101)
+        ai.tick(101)
         self.assertIn(uid,ai.detailed)
-        self.assertEqual(ai.brains[uid].phase,'chase')
-        for step in range(1,220):
-            now=100+step*.25
-            game.accept_self_position(player,now)
-            before=math.dist(actor['position'],player)
-            packets=ai.tick(now)
-            if any(mid==0x11d4 and not body[-1] for mid,body in packets):
-                self.assertLessEqual(before,ai.FIRE_DISTANCE)
-                self.assertEqual(game.vitals.current,880)
-                break
-        else:
-            self.fail('The bot never fired after closing the distance')
-
-    def test_long_range_pursuit_requires_the_setting_circle_and_clear_sight(self):
-        for condition in ('disabled','outside_circle','outside_range','smoke','teammate'):
-            with self.subTest(condition=condition):
-                game,bots,ai,uid=setup()
-                x,y,z=bots.actors[uid]['position']
-                zone=SimpleNamespace(x=x-20000,y=y,radius=19999 if condition=='outside_circle' else 50000)
-                bots.zones=SimpleNamespace(migration_target=lambda _:zone)
-                ai.zone_pursuit=condition!='disabled'
-                if condition=='teammate':
-                    bots.same_team=lambda first,second:True
-                if condition=='smoke':
-                    ai.add_smoke_cloud((x-10000,y,z),100)
-                distance=40001 if condition=='outside_range' else 30000
-                for now in (100,100.25):
-                    game.accept_self_position((x-distance,y,z),now)
-                    ai.tick(now)
-                self.assertNotEqual(ai.brains[uid].opponent,game.actor_uid)
-                self.assertNotEqual(ai.brains[uid].phase,'chase')
+        self.assertEqual(ai.brains[uid].opponent,game.actor_uid)
 
     def test_enemy_contact_interrupts_circle_migration_on_both_simulation_paths(self):
         from test_bot_squads import setup as squad_setup
@@ -536,9 +509,9 @@ class BotModeTests(unittest.TestCase):
             client=MailboxClient(mailbox.directory)
             hub.update(**control.snapshot())
             mailbox.publish(hub.snapshot())
-            self.assertEqual(client.state()['bot_zone_pursuit'],'0')
+            self.assertNotIn('bot_zone_pursuit',client.state())
             self.assertEqual(client.state()['bot_rival_damage'],'90')
-            for action in (dict(action='bot_settings',damage=0,rival_damage=0,accuracy=100,zone_pursuit=0),
+            for action in (dict(action='bot_settings',damage=0,rival_damage=0,accuracy=100),
                            dict(action='bot_settings',damage=200,rival_damage=200,accuracy=100),
                            dict(action='bot_settings',damage=40,accuracy=100),dict(action='time',hour=0)):
                 seq=client.send(action)
@@ -558,8 +531,6 @@ class BotModeTests(unittest.TestCase):
                     self.assertEqual(ai.damage_rival(uid,rival,10201),[])
                     self.assertEqual((game.vitals.current,bots.vitals[rival].current),(1000,1000))
             self.assertEqual((state['bot_damage'],state['bot_accuracy'],state['hour'],state['clock_synced']),('40','100','0','1'))
-            self.assertFalse(ai.zone_pursuit)
-            self.assertEqual(state['bot_zone_pursuit'],'0')
             self.assertEqual(state['bot_rival_damage'],'200')
             ai.damage_rival(uid,rival,10201)
             self.assertEqual(bots.vitals[rival].current,800)

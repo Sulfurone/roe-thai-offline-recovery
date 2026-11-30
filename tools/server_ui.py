@@ -20,7 +20,7 @@ sys.path.insert(0,str(ROOT / 'recovery' if (ROOT / 'recovery').is_dir() else ROO
 from ingame_client import MailboxClient
 from offline_bot_ai import BotAI
 from offline_control import (AMMO_NAMES, CONTROL_CAPABILITIES, MAX_BOT_ACCURACY, MAX_BOT_DAMAGE,
-                             PRE_MATCH_CONTROLS, SEATED_CONTROLS, WEATHER_NAMES, WEAPON_NAMES)
+                             PRE_MATCH_CONTROLS, SEATED_CONTROLS, WEATHER_NAMES, WEAPON_NAMES, validate_command)
 from offline_items import SPAWNABLE_EXTRA_ITEMS
 from offline_vehicles import SPAWNABLE_LAND_VEHICLES
 from offline_weapons import WEAPONS
@@ -84,7 +84,7 @@ FONT = 'Microsoft YaHei UI'
 
 
 class MatchControls:
-    def __init__(self,parent,language):
+    def __init__(self,parent,language,initial_hour=12):
         self.language=language
         self.client=None
         self.snapshot={}
@@ -112,8 +112,8 @@ class MatchControls:
         transition=self.number(weather,('过渡时间（秒）','Transition (seconds)'),15,0,600)
         self.action(weather,('应用天气','Apply weather'),'weather',
                     lambda:dict(weather_id=weather_choice(),transition=int(transition.get())))
-        hour=self.number(weather,('游戏时间（整点）','Game time (hour)'),12,0,23)
-        self.action(weather,('应用时间','Apply game time'),'time',lambda:dict(hour=int(hour.get())))
+        hour=self.number(weather,('开局时间（整点）','Match start time (hour)'),initial_hour,0,23)
+        self.action(weather,('设置开局时间','Set match start time'),'time',lambda:dict(hour=self.start_hour()))
 
         self.gun=self.choice(weapon,('武器','Weapon'),WEAPON_NAMES,WEAPON_NAMES.values(),10201)
         count=self.number(weapon,('武器数量','Weapons'),1,1,5)
@@ -145,13 +145,11 @@ class MatchControls:
         rival_damage=self.number(bots,('人机互打伤害（每发）','Damage to bots per hit'),
                                  BotAI.RIVAL_DAMAGE,0,MAX_BOT_DAMAGE)
         accuracy=self.number(bots,('瞄准准度（0–100）','Aim accuracy (0–100)'),BotAI.ACCURACY,0,MAX_BOT_ACCURACY)
-        pursuit=tk.IntVar(bots,value=0)
-        self.row(bots,('进圈后追击（400 米）','Pursue in zone (400 m)'),ttk.Checkbutton(bots,variable=pursuit))
         self.action(bots,('应用人机设置','Apply bot settings'),'bot_settings',
                     lambda:dict(damage=int(damage.get()),rival_damage=int(rival_damage.get()),
-                                accuracy=int(accuracy.get()),zone_pursuit=pursuit.get()))
+                                accuracy=int(accuracy.get())))
         self.settings_entries={'hour':hour,'bot_damage':damage,'bot_rival_damage':rival_damage,
-                               'bot_accuracy':accuracy,'bot_zone_pursuit':pursuit}
+                               'bot_accuracy':accuracy}
         self.detail=tk.Label(parent,bg=PANEL,fg=MUTED,font=(FONT,9),anchor='w',
                              justify='left',wraplength=375)
         self.detail.pack(fill='x',padx=12,pady=(4,8))
@@ -214,18 +212,26 @@ class MatchControls:
                 self.snapshot={}
         self.refresh()
 
+    def start_hour(self):
+        hour=int(self.settings_entries['hour'].get())
+        return validate_command(dict(action='time',hour=hour))['hour']
+
     def send(self,action,fields):
-        if self.client is None:return
         try:
             values=fields()
         except (ValueError,tk.TclError):
-            self.result=self.word(('请输入有效整数。','Enter a whole number.'))
+            self.result=self.word(('请输入 0–23 之间的整点。','Enter an hour from 0 to 23.') if action=='time'
+                                  else ('请输入有效整数。','Enter a whole number.'))
         else:
-            try:
-                self.client.send(dict(action=action,**values))
-                self.result=None
-            except (OSError,RuntimeError,ValueError) as error:
-                self.result=str(error)
+            if self.client is not None:
+                try:
+                    self.client.send(dict(action=action,**values))
+                    self.result=None
+                except (OSError,RuntimeError,ValueError) as error:
+                    self.result=str(error)
+            elif action=='time':
+                copy=('下次启动使用 {:02d}:00。','Next launch will use {:02d}:00.')
+                self.result=self.word(copy).format(values['hour'])
         self.refresh()
 
     def refresh(self):
@@ -249,6 +255,7 @@ class MatchControls:
             active=connected if action in PRE_MATCH_CONTROLS else ready
             enabled=(active and not busy and (capability is None or state.get(capability)=='1')
                      and (not seated or action in SEATED_CONTROLS))
+            if action=='time' and self.client is None:enabled=True
             button.state(('!disabled',) if enabled else ('disabled',))
         detail=self.result
         if detail is None and busy:detail=self.word(('等待游戏回应…','Waiting for the game…'))
@@ -308,10 +315,14 @@ class ServerWindow:
         self.closing = False
         self.language = tk.IntVar(window, value=0)
         self.status_key = 'idle'
+        self.initial_hour = 12
         try:
             manifest = json.loads((ROOT / 'portable-manifest.json').read_text(encoding='utf-8'))
             args = manifest['service_args']
             self.address = f"127.0.0.1:{args[args.index('--port') + 1]}"
+            if '--environment-hour' in args:
+                self.initial_hour = validate_command(dict(action='time',
+                    hour=int(args[args.index('--environment-hour') + 1])))['hour']
         except (OSError, ValueError, KeyError, IndexError, TypeError):
             self.address = None
 
@@ -411,7 +422,7 @@ class ServerWindow:
         match_panel = tk.Frame(self.sections, bg=PANEL)
         self.sections.add(log_panel)
         self.sections.add(match_panel)
-        self.match_controls=MatchControls(match_panel,self.language)
+        self.match_controls=MatchControls(match_panel,self.language,self.initial_hour)
         scroll = ttk.Scrollbar(log_panel)
         scroll.pack(side='right', fill='y')
         self.output = tk.Text(log_panel, bg='#121a16', fg=TEXT, selectbackground='#375143',
@@ -493,7 +504,15 @@ class ServerWindow:
         is_check = operation == 'check'
         option = '--check' if is_check else '--stop-on-stdin-close'
         command = [str(PYTHON), '-I', '-B', '-X', 'utf8', str(ROOT / 'portable_launcher.py'), option]
-        if not is_check:command.append('--launcher-control')
+        if not is_check:
+            try:
+                hour=self.match_controls.start_hour()
+            except (ValueError,tk.TclError):
+                self.sections.select(1)
+                self.match_controls.tabs.select(0)
+                self.match_controls.send('time',lambda:dict(hour=self.match_controls.start_hour()))
+                return
+            command.extend(('--launcher-control','--initial-hour',str(hour)))
         try:
             process = subprocess.Popen(command, cwd=ROOT,
                                        stdin=subprocess.DEVNULL if is_check else subprocess.PIPE,

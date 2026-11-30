@@ -125,10 +125,9 @@ class MailboxClient:
         elif action=='bots':
             values=command['mode'],0,0,0
         elif action=='bot_settings':
-            # Zero in either optional field keeps that setting for older clients.
-            pursuit=2-command['zone_pursuit'] if 'zone_pursuit' in command else 0
+            # Keep the reserved field in the fixed-width mailbox record.
             rival_damage=command.get('rival_damage',-1)+1
-            values=command['damage'],command['accuracy'],pursuit,rival_damage
+            values=command['damage'],command['accuracy'],0,rival_damage
         elif action=='time':
             values=command['hour'],0,0,0
         else:
