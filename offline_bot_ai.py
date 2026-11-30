@@ -178,6 +178,7 @@ class BotAI:
         self.squad_move_cursor=0
         self.mode=mode
         self.bullet_damage=self.DAMAGE
+        self.rival_damage=self.RIVAL_DAMAGE
         self.accuracy=self.ACCURACY
         self.zone_pursuit=True
         seed=getattr(population,'seed',1)
@@ -799,7 +800,7 @@ class BotAI:
         if self.bots.same_team(shooter,victim):return []
         hp = self.bots.vitals[victim]
         before = hp.current
-        replies = self.bots.damage(victim, self.RIVAL_DAMAGE, killer=shooter, weapon=weapon)
+        replies = self.bots.damage(victim, self.rival_damage, killer=shooter, weapon=weapon)
         if self.squads:
             point=self.bots.actors[victim]['position']
             self.squads.report(shooter,victim,(*point[:2],point[2]+90),

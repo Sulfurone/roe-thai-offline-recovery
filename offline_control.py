@@ -25,7 +25,7 @@ WEAPON_NAMES = dict(zip(sorted(WEAPONS), (
 AMMO_NAMES = {30001: '5.56 mm', 30002: '7.62 mm', 30003: '9 mm',
               30004: '12 号霰弹', 30005: '.45 ACP', 30006: '.50'}
 BOT_MODE_NAMES={0:'静止练习靶',1:'巡逻（不反击）',2:'对战（会反击）'}
-MAX_BOT_DAMAGE = 1000
+MAX_BOT_DAMAGE = 200
 MAX_BOT_ACCURACY = 100
 CONTROL_CAPABILITIES = {'weapon':'weapons_enabled','item':'weapons_enabled',
                         'vehicle':'vehicles_enabled','bots':'bots_enabled',
@@ -49,10 +49,12 @@ def validate_command(data):
         if set(data)-{'action','mode'}:raise ValueError('未知机器人参数')
         return dict(action=action,mode=integer(data,'mode',0,2))
     if action == 'bot_settings':
-        if set(data) - {'action','damage','accuracy','zone_pursuit'}:
+        if set(data) - {'action','damage','rival_damage','accuracy','zone_pursuit'}:
             raise ValueError('未知人机设置参数')
         command=dict(action=action, damage=integer(data,'damage',0,MAX_BOT_DAMAGE),
                      accuracy=integer(data,'accuracy',0,MAX_BOT_ACCURACY))
+        if 'rival_damage' in data:
+            command['rival_damage']=integer(data,'rival_damage',0,MAX_BOT_DAMAGE)
         if 'zone_pursuit' in data:
             command['zone_pursuit']=integer(data,'zone_pursuit',0,1)
         return command

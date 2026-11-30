@@ -13,6 +13,7 @@ from offline_bots import MOTION_FLOAT, MOTION_STAND, MOTION_SWIM
 from offline_control import ControlHub,validate_command
 from offline_bot_navigation import ZoneDetour, ZoneNavigation
 from offline_visibility import StaticVisibility
+from offline_vitals import Vitals
 from ingame_bridge import IngameMailbox
 from ingame_client import MailboxClient,bot_hint
 
@@ -525,6 +526,9 @@ class BotModeTests(unittest.TestCase):
         game,bots,ai,uid=setup()
         control=ControlSession(game,clock_enabled=True)
         control.bot_ai=ai
+        rival=uid+1
+        bots.actors[rival]=dict(bots.actors[uid])
+        bots.vitals[rival]=Vitals()
         with tempfile.TemporaryDirectory() as folder:
             mailbox=IngameMailbox(folder)
             hub=ControlHub()
@@ -532,7 +536,9 @@ class BotModeTests(unittest.TestCase):
             hub.update(**control.snapshot())
             mailbox.publish(hub.snapshot())
             self.assertEqual(client.state()['bot_zone_pursuit'],'1')
-            for action in (dict(action='bot_settings',damage=40,accuracy=100,zone_pursuit=0),
+            self.assertEqual(client.state()['bot_rival_damage'],'90')
+            for action in (dict(action='bot_settings',damage=0,rival_damage=0,accuracy=100,zone_pursuit=0),
+                           dict(action='bot_settings',damage=200,rival_damage=200,accuracy=100),
                            dict(action='bot_settings',damage=40,accuracy=100),dict(action='time',hour=0)):
                 seq=client.send(action)
                 mailbox.poll(hub)
@@ -545,9 +551,17 @@ class BotModeTests(unittest.TestCase):
                 mailbox.publish(hub.snapshot())
                 state=client.state()
                 self.assertEqual(state['seq'],str(seq))
+                if action.get('rival_damage')==0:
+                    impact=(*game.player_position[:2],game.player_position[2]+90)
+                    self.assertEqual(ai.damage_player(uid,impact),[])
+                    self.assertEqual(ai.damage_rival(uid,rival,10201),[])
+                    self.assertEqual((game.vitals.current,bots.vitals[rival].current),(1000,1000))
             self.assertEqual((state['bot_damage'],state['bot_accuracy'],state['hour'],state['clock_synced']),('40','100','0','1'))
             self.assertFalse(ai.zone_pursuit)
             self.assertEqual(state['bot_zone_pursuit'],'0')
+            self.assertEqual(state['bot_rival_damage'],'200')
+            ai.damage_rival(uid,rival,10201)
+            self.assertEqual(bots.vitals[rival].current,800)
             # After the one-shot match clock is synced, changing hour queues it for the next match instead of sending a dead duplicate 0x4816.
             seq2=client.send(dict(action='time',hour=21))
             mailbox.poll(hub)
@@ -567,6 +581,9 @@ class BotModeTests(unittest.TestCase):
             ai.aim_at((100,100,100),(200,100,100))
         choose.assert_called_once_with(-.3,.3)
         for command in (dict(action='bot_settings',damage=-1,accuracy=100),
+                        dict(action='bot_settings',damage=201,accuracy=50),
+                        dict(action='bot_settings',damage=40,rival_damage=201,accuracy=50),
+                        dict(action='bot_settings',damage=40,rival_damage=-1,accuracy=50),
                         dict(action='bot_settings',damage=40,accuracy=101),
                         dict(action='bot_settings',damage=40,accuracy=50,zone_pursuit=2),dict(action='time',hour=24)):
             with self.assertRaises(ValueError):validate_command(command)
