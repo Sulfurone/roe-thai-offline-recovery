@@ -467,8 +467,7 @@ class OfflineGameplay:
         if reloaded:
             self.save_state()
             return reloaded
-        healing=self.medicine.tick(self.inventory,self.vitals,self.actor_uid,
-            self.actor_ready and not self.seated,now)
+        healing=self.medicine.tick(self.inventory,self.vitals,self.actor_uid,self.can_use_medicine(),now)
         if healing:
             # Persist item consumption before acknowledging it to the client.
             self.save_state()
@@ -606,6 +605,14 @@ class OfflineGameplay:
         return (self.self_position is not None and self.self_position_at is not None
                 and 0<=now-self.self_position_at<=1)
 
+    def can_use_medicine(self):
+        if not self.actor_ready or self.opening_glider is not None and self.opening_glider.seated:
+            return False
+        # Panel cars update the map's active vehicle config; vehicle_config
+        # still identifies the match's original aircraft.
+        config=getattr(self,'map_vehicle_config',self.vehicle_config)
+        return not self.seated or config in LAND_VEHICLES
+
     def quick_ping_point(self,body):
         if not self.actor_ready or not self.vitals.current or not self.valid_length(body,QUICK_PING_RAY.size):
             return None
@@ -643,9 +650,7 @@ class OfflineGameplay:
         if self.vitals_enabled and message==0x2a and 20 in (actor_actions(body) or ()):
             self.last_medicine_cancel=self.medicine.cancel()
         if self.vitals_enabled and message==0x3e80 and body[:1]==b'\3':
-            return self.medicine.begin(body,self.inventory,self.vitals,
-                self.actor_ready and not self.seated
-                and not (self.opening_glider is not None and self.opening_glider.seated))
+            return self.medicine.begin(body,self.inventory,self.vitals,self.can_use_medicine())
         if self.throwables_enabled and message in (0x1004,0x1007):
             reference=(self.player_position if not self.require_self_position_for_drop
                        or self.has_fresh_self_position() else None)

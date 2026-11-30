@@ -1,10 +1,12 @@
 import struct
 import unittest
 from unittest.mock import patch
+from control_actions import ControlSession
 from offline_inventory import OfflineInventory,Item
 from offline_vitals import Vitals
 from offline_medicine import MedicineUse,MEDICINES
 from offline_gameplay import OfflineGameplay
+from test_control_panel import jeep_template
 from test_offline_motion import move_body
 from offline_motion import actor_actions
 
@@ -47,14 +49,14 @@ class MedicineTests(unittest.TestCase):
             self.assertIsNone(use.pending)
             self.assertEqual(inventory.items[2,3].count,2)
 
-    def test_removed_source_or_seating_or_death_cancels_without_free_heal(self):
-        for cause in ('removed','seated','dead'):
+    def test_removed_source_or_disallowed_use_or_death_cancels_without_free_heal(self):
+        for cause in ('removed','disallowed','dead'):
             use,inventory,hp=self.prepare()
             use.begin(request(),inventory,hp,True,100)
             if cause=='removed':del inventory.items[2,3]
             if cause=='dead':hp.damage(1000)
             before=hp.current
-            self.assertEqual(use.tick(inventory,hp,256,cause!='seated',104),[])
+            self.assertEqual(use.tick(inventory,hp,256,cause!='disallowed',104),[])
             self.assertEqual(hp.current,before)
             self.assertIsNone(use.pending)
 
@@ -69,6 +71,50 @@ class MedicineTests(unittest.TestCase):
             self.assertEqual([m for m,b in g.tick(108)],[0x3e82,0x1069,0x002b])
             saved.assert_called_once()
         self.assertEqual(g.vitals.current,1000)
+
+    def test_driver_and_passenger_can_finish_medicine_in_a_land_vehicle(self):
+        for seat in (1,2):
+            with self.subTest(seat=seat):
+                game=OfflineGameplay(vehicle_config=4,inventory_enabled=True,vitals_enabled=True)
+                game.actor_ready=game.vitals_sent=True
+                game.vitals.damage(600)
+                game.inventory.items[2,3]=Item(7,70001,0x100110,2)
+                control=ControlSession(game,jeep_template(),client_boarding=True)
+                control.spawn_vehicle(game.player_position)
+                uid,=control.vehicles
+                control.handle(0x6541,struct.pack('>QI',uid,seat))
+                self.assertTrue(game.seated)
+                self.assertEqual(game.seat,seat)
+                body=struct.pack('>BBHBIB',3,2,3,0,0xa402946a,1)
+                with patch('offline_medicine.time.monotonic',return_value=100):
+                    self.assertEqual(game.handle(0x3e80,body),[game.inventory.reply(3,template=70001)])
+                movement=bytearray(61)
+                struct.pack_into('>Q',movement,0,uid)
+                struct.pack_into('>3i',movement,13,325900,271800,7054)
+                struct.pack_into('>3f',movement,26,1200,0,0)
+                control.handle(0x6549,movement)
+                self.assertEqual(game.tick(102.9),[])
+                self.assertEqual((game.vitals.current,game.inventory.items[2,3].count),(400,2))
+                self.assertEqual([mid for mid,_ in game.tick(103)],[0x3e82,0x1069,0x002b])
+                self.assertEqual((game.vitals.current,game.inventory.items[2,3].count),(500,1))
+                self.assertTrue(game.seated)
+
+    def test_aircraft_and_opening_glider_block_medicine(self):
+        game=OfflineGameplay(vehicle_config=4,inventory_enabled=True,vitals_enabled=True)
+        game.actor_ready=game.vitals_sent=True
+        game.vitals.damage(600)
+        game.inventory.items[2,3]=Item(7,70001,0x100110,2)
+        game.board(now=100)
+        self.assertEqual(game.handle(0x3e80,request()),[game.inventory.reply(3,1)])
+        game.leave(now=101)
+        with patch('offline_medicine.time.monotonic',return_value=102):
+            self.assertEqual(game.handle(0x3e80,request()),[game.inventory.reply(3,template=70001)])
+        game.opening_glider=OfflineGameplay(vehicle_config=3)
+        game.opening_glider.board(now=103)
+        self.assertEqual(game.handle(0x3e80,request()),[game.inventory.reply(3,1)])
+        self.assertEqual(game.tick(105),[])
+        self.assertIsNone(game.medicine.pending)
+        self.assertEqual((game.vitals.current,game.inventory.items[2,3].count),(400,2))
 
     def test_native_cancel_can_be_in_first_batched_point_and_preserves_hp_and_item(self):
         g=OfflineGameplay(inventory_enabled=True,vitals_enabled=True)

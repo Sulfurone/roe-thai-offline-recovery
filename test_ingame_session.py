@@ -66,6 +66,9 @@ class IngameSessionTests(unittest.TestCase):
     def test_timed_medical_use_and_hp_delta_over_encrypted_connection(self):
         self.run_session('--ingame-overlay',vitals=True,medicine=True)
 
+    def test_timed_medicine_commits_while_driving_over_encrypted_connection(self):
+        self.run_session('--ingame-overlay',vitals=True,medicine=True,vehicle_medicine=True)
+
     def test_native_medical_cancel_does_not_spend_or_heal_and_new_cast_restarts_timer(self):
         self.run_session('--ingame-overlay',vitals=True,medicine=True,cancel_medicine=True)
 
@@ -117,7 +120,7 @@ class IngameSessionTests(unittest.TestCase):
     def test_circle_damage_over_encrypted_connection(self):
         self.run_session('--ingame-overlay',population=True,vitals=True,zones=True,zone_damage=True)
 
-    def run_session(self, interface, aircraft=False, population=False,posture=False,vitals=False,throws=False,medicine=False,hit_reports=False,combat=False,ai=False,cancel_medicine=False,blast=False,collision=False,timed_reload=False,original_reload=False,attachments=False,extensions=False,armour=False,throwable_equip=False,zones=False,survivors=False,zone_damage=False,round_result=False,native_result=False,ray_fallback=False,parcel=False):
+    def run_session(self, interface, aircraft=False, population=False,posture=False,vitals=False,throws=False,medicine=False,hit_reports=False,combat=False,ai=False,cancel_medicine=False,blast=False,collision=False,timed_reload=False,original_reload=False,attachments=False,extensions=False,armour=False,throwable_equip=False,zones=False,survivors=False,zone_damage=False,round_result=False,native_result=False,ray_fallback=False,parcel=False,vehicle_medicine=False):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             game = root / '32838'
@@ -145,6 +148,8 @@ class IngameSessionTests(unittest.TestCase):
             if extensions:argv.append('--gameplay-original-reload')
             if vitals:
                 argv.append('--gameplay-vitals')
+            if vehicle_medicine:
+                argv.append('--control-client-boarding')
             if throws:
                 argv.append('--gameplay-throwables')
             if combat:
@@ -586,9 +591,22 @@ class IngameSessionTests(unittest.TestCase):
                         with self.assertRaises(socket.timeout):read_frame(client)
                         client.settimeout(4)
                     if medicine:
+                        if vehicle_medicine:
+                            vehicle_uid,=struct.unpack_from('>Q',packets[3][1])
+                            send(0x6541,struct.pack('>QI',vehicle_uid,1))
+                            self.assertEqual(receive()[0],0x656d)
+                            message,body=receive()
+                            self.assertEqual(message,0x6542)
+                            self.assertEqual(struct.unpack_from('>QII',body,16),(256,1,0))
                         started=time.monotonic()
                         send(0x3e80,medicine_request()+b'\x18'*8)
                         self.assertEqual(receive(),(0x3e81,struct.pack('>BIIB',3,0,70001,1)))
+                        if vehicle_medicine:
+                            movement=bytearray(61)
+                            struct.pack_into('>Q',movement,0,vehicle_uid)
+                            struct.pack_into('>3i',movement,13,327000,271700,6505)
+                            struct.pack_into('>3f',movement,26,1000,0,0)
+                            send(0x6549,movement)
                         if cancel_medicine:
                             motion=bytearray(move_body(20,[(325850,271700,6501)]*2))
                             motion[17]=20
@@ -607,6 +625,10 @@ class IngameSessionTests(unittest.TestCase):
                         self.assertGreaterEqual(time.monotonic()-started,2.8)
                         self.assertEqual(receive_raw(),(0x1069,struct.pack('>QBBBII',256,0,1,0,500,1000)))
                         self.assertEqual(receive_raw(),(0x002b,struct.pack('>QI',256,27)))
+                        if vehicle_medicine:
+                            self.assertTrue(games[0].seated)
+                            self.assertEqual(games[0].player_position,(327000,271700,6505))
+                            self.assertEqual(games[0].inventory.items[2,3].count,1)
                     if hit_reports:
                         before=(games[0].vitals.current,games[0].magazine)
                         send(0x11e9,hit_body()+b'\x18'*8)
