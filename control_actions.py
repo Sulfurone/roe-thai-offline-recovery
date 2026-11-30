@@ -400,7 +400,9 @@ class ControlSession:
             game.player_position = car.player_position
             game.self_position,game.self_position_at=None,None
             if driving is not None:
-                replies.extend(driving.sync_passengers(time.monotonic()))
+                # Rebase and detach remote passengers while the client still
+                # owns the car, before its own get-off and ownership release.
+                replies[:0]=driving.sync_passengers(time.monotonic())
         if message==0x6549 and was_driving and car.valid_length(body,61):
             position=struct.unpack_from('>3i',body,13)
             velocity=struct.unpack_from('>3f',body,26)

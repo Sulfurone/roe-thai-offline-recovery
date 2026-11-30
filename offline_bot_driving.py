@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import math
 import struct
 
+from offline_bots import peer_motion
 from offline_vehicles import LAND_VEHICLES
 from offline_visibility import StaticVisibility
 
@@ -119,9 +120,14 @@ class BotDriving:
             if car is not None:
                 angle=(self.control.entry_side or 0) + (seat-1)*math.pi/2
                 position=self.control.find_exit(car,angle=angle) or car.vehicle_position
+                tick=self.bots.motion_tick(now)
+                replies.append(peer_motion(uid,position,tick,reset=True))
                 replies.append(car.leave_notice(uid,seat,position))
             actor.pop('vehicle_config',None)
+            actor.pop('walking',None)
+            actor.pop('motion_end',None)
             actor['position']=actor['origin']=position
+            actor['ground_wire_position']=position
         return replies
 
     def approach(self, uid, destination, now, *, reach=2400):

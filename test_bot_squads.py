@@ -384,12 +384,30 @@ class SquadTests(unittest.TestCase):
                 self.assertEqual(set(ai.driving.passengers),set(allies[:len(expected_seats)]))
                 self.assertEqual(struct.unpack_from('>I',control.handle(0x6547,struct.pack('>I',2))[0][1],24)[0],1)
                 self.assertEqual(game.seat,1)
-                car.vehicle_position=(120900,120000,6505)
+                initial_position=car.vehicle_position
+                movement=bytearray(61)
+                struct.pack_into('>Q',movement,0,car.vehicle_uid)
+                struct.pack_into('>3i',movement,13,130900,120000,6505)
+                control.handle(0x6549,movement)
                 ai.tick(100.5)
                 for uid in ai.driving.passengers:
                     self.assertEqual(bots.actors[uid]['position'],car.vehicle_position)
-                exits=control.handle(0x6543,b'\0')
-                self.assertEqual(sum(mid==0x6544 for mid,_ in exits),1+len(expected_seats))
+                with patch('control_actions.time.monotonic',return_value=100.6):
+                    exits=control.handle(0x6543,b'\0')
+                self.assertEqual([mid for mid,_ in exits],[0x27,0x6544]*len(expected_seats)+[0x6544,0x656d])
+                for index,uid in enumerate(allies[:len(expected_seats)]):
+                    _,reset=exits[2*index]
+                    _,leave=exits[2*index+1]
+                    point=struct.unpack_from('>3i',leave,28)
+                    self.assertEqual(struct.unpack_from('>Q3iBBB',reset),(uid,*point,0,3,0x0e))
+                    self.assertEqual(struct.unpack_from('>Q',leave,12)[0],uid)
+                    self.assertLess(math.dist(point,car.vehicle_position),360)
+                    self.assertGreater(math.dist(point,initial_position),10000)
+                    self.assertEqual(bots.actors[uid]['ground_wire_position'],point)
+                    self.assertEqual(bots.actors[uid]['position'],point)
+                self.assertEqual(struct.unpack_from('>Q',exits[-2][1],12)[0],game.actor_uid)
+                with patch('control_actions.time.monotonic',return_value=100.8):
+                    self.assertEqual(control.handle(0x6543,b'\0'),exits[-2:])
                 self.assertEqual(ai.driving.passengers,{})
                 self.assertIsNone(ai.driving.pickup)
                 self.assertTrue(all('vehicle_config' not in bots.actors[uid] for uid in allies))

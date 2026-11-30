@@ -26,10 +26,11 @@ def peer_clock(tick):
     return 0x1f57,struct.pack('>4I',tick,tick*PEER_TICK_MS,PEER_TICK_MS,0)
 
 
-def peer_motion(uid, point, sequence):
-    # Thai 0x27 has a 36-byte body. The remote controller accepts mode 3
-    # and queues subtype 0 for interpolation.
-    return 0x27, struct.pack('>Q3iBBBffIB', uid, *point, 0, 3, 0, 0., 0., sequence, 0)
+def peer_motion(uid, point, sequence, *, reset=False):
+    # Thai 0x27 mode 3 queues subtype 0 for interpolation. Subtype 0x0E
+    # clears the queue immediately and sets the motion controller's position.
+    return 0x27, struct.pack('>Q3iBBBffIB', uid, *point, 0, 3, 0x0e if reset else 0,
+                             0., 0., sequence, 0)
 
 
 def peer_locomotion(uid, start, end, sequence, speed, heading, first_tick, last_tick, *, running=False, action=0,
