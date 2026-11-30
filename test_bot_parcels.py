@@ -85,6 +85,7 @@ class ParcelTests(unittest.TestCase):
             weapons=[i.template for i in contents if is_weapon(i)]
             ammo={i.template for i in contents if i.kind==3}
             self.assertEqual(len(weapons),2)
+            self.assertTrue({10105,10207}.isdisjoint(weapons))
             self.assertEqual(ammo,{WEAPONS[template].ammunition for template in weapons})
             self.assertEqual({i.template for i in contents if i.kind==5},{50001,50002})
             self.assertEqual(sum(i.kind==7 for i in contents),2)

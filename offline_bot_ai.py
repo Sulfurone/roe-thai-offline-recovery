@@ -23,7 +23,7 @@ from offline_items import SPAWNABLE_EXTRA_ITEMS
 from offline_medicine import MEDICINES
 from offline_throwables import throw_effect
 from offline_visibility import StaticVisibility
-from offline_weapons import WEAPONS, magazine_capacity
+from offline_weapons import GROUND_WEAPON_WEIGHTS, WEAPONS, magazine_capacity
 
 BOT_COMBAT_RESERVE=120
 SMOKE_GRENADE = 50002
@@ -45,20 +45,26 @@ class BotLoadout:
 
 def bot_loadouts(bots,seed):
     rng=random.Random(f'{seed}:bot-loadouts')
-    rifles=tuple(template for template in sorted(WEAPONS) if template//100==102)
-    long_guns=tuple(template for template,spec in sorted(WEAPONS.items()) if spec.kind==1)
+    long_guns=tuple(template for template in GROUND_WEAPON_WEIGHTS if WEAPONS[template].kind==1)
+    automatic=tuple(template for template in long_guns if template//100 in (102,103))
     if bots.streamed:
-        pairs=[(rifle,other) for rifle in rifles for other in long_guns
-               if other not in rifles or rifle<other]
+        # Include SMG-led kits to keep enough distinct pairs for a full
+        # roster after removing the two airdrop-only guns.
+        pairs=[(gun,other) for gun in automatic for other in long_guns
+               if other not in automatic or gun<other]
     else:
         pairs=[(WEAPON_TEMPLATE,other) for other in long_guns if other!=WEAPON_TEMPLATE]
+    weights=[GROUND_WEAPON_WEIGHTS[first]*GROUND_WEAPON_WEIGHTS[second] for first,second in pairs]
     extras=SPAWNABLE_EXTRA_ITEMS
     gear=[tuple(template for template,spec in extras.items() if spec.slot==slot) for slot in (10,11,12)]
     medicine=tuple(template for template,spec in extras.items() if spec.kind==7)
     throwables=tuple(template for template,spec in extras.items() if spec.kind==5)
     loadouts={}
-    for index,(primary,secondary) in enumerate(rng.sample(pairs,bots.count)):
-        if bots.streamed and secondary in rifles and rng.randrange(2):
+    for index in range(bots.count):
+        selection=rng.choices(range(len(pairs)),weights=weights)[0]
+        primary,secondary=pairs.pop(selection)
+        weights.pop(selection)
+        if bots.streamed and primary//100==secondary//100 and rng.randrange(2):
             primary,secondary=secondary,primary
         first,second=WEAPONS[primary],WEAPONS[secondary]
         supplies={first.ammunition:rng.randint(24,48)}

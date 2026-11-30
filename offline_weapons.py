@@ -25,6 +25,21 @@ WEAPONS={ident:WeaponSpec(kind,capacity,ammo,(1,2) if kind==1 else (3,))
 AMMUNITION=frozenset(spec.ammunition for spec in WEAPONS.values())
 AMMO_STACK_MAX=999  # Original ItemTable nPackMax for these ammunition items.
 
+# Garena's early airdrops carried VKS and AUG exclusively. Exact live-server
+# weights are unavailable. The local advanced pool uses one ticket per gun
+# against four for a common gun, independent of the number of loot piles.
+AIRDROP_ONLY_WEAPONS = (10105, 10207)
+ADVANCED_WEAPONS = frozenset((10101, 10102, 10103, 10104, 10203, 10205, 20003))
+GROUND_WEAPON_WEIGHTS = {
+    template: 1 if template in ADVANCED_WEAPONS else 4
+    for template in WEAPONS if template not in AIRDROP_ONLY_WEAPONS
+}
+
+
+def choose_ground_weapon(rng):
+    return rng.choices(tuple(GROUND_WEAPON_WEIGHTS), weights=tuple(GROUND_WEAPON_WEIGHTS.values()))[0]
+
+
 # Thai WeaponParams prefix, centimetres per second. The offline ray
 # approximation uses these to estimate time of flight and vertical drop.
 MUZZLE_VELOCITIES={

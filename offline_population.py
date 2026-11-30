@@ -10,7 +10,7 @@ import time
 from offline_ground_loot import MAX_GROUND_STACKS, PICKUP_DISTANCE
 from offline_bot_descent import BotInsertion
 from offline_inventory import Item
-from offline_weapons import WEAPONS
+from offline_weapons import WEAPONS, choose_ground_weapon
 from offline_motion import actor_motion
 from offline_items import SPAWNABLE_EXTRA_ITEMS as EXTRA_ITEMS
 from offline_vehicles import SPAWNABLE_LAND_VEHICLES as LAND_VEHICLES
@@ -276,7 +276,7 @@ class WorldPopulation:
 
     @staticmethod
     def weapon_pair(game, rng, spot):
-        template = rng.choice(sorted(WEAPONS))
+        template = choose_ground_weapon(rng)
         spec = WEAPONS[template]
         gun = game.ground_loot.add(Item(spec.kind,template,game.inventory.next_uid,1),spot,spec.capacity)
         game.inventory.next_uid += 1

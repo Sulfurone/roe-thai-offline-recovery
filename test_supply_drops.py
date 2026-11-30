@@ -27,6 +27,20 @@ def scenario(terrain=None):
 
 
 class SupplyTests(unittest.TestCase):
+    def test_airdrop_weapon_pool_and_calibre_specific_reserves(self):
+        _, _, _, drops = scenario()
+        seen = set()
+        for _ in range(32):
+            gun, ammo, *extras = drops.loot()
+            template = gun[0]
+            self.assertIn(template, (10101, 10105, 10207))
+            self.assertEqual(ammo, (WEAPONS[template].ammunition, 3,
+                                   {10101: 15, 10105: 10, 10207: 60}[template], 0))
+            if template == 10105:
+                self.assertIn((40302, 4, 1, 0), extras)
+            seen.add(template)
+        self.assertEqual(seen, {10101, 10105, 10207})
+
     def test_airdrop_armour_lists_full_condition_and_replaces_broken_equipment(self):
         game,_,parcels,drops=scenario()
         position=game.player_position

@@ -7,7 +7,7 @@ import struct
 from offline_gameplay import TYPED_VEHICLE_UID
 from offline_items import SPAWNABLE_EXTRA_ITEMS
 from offline_motion import aircraft_spawn_heading
-from offline_weapons import WEAPONS
+from offline_weapons import AIRDROP_ONLY_WEAPONS, WEAPONS
 
 AIRDROP_BALLOON = 1
 BALLOON_AWAY = 5
@@ -111,11 +111,15 @@ class SupplyDrops:
         return None
 
     def loot(self):
-        weapon = self.rng.choice((10102,10103,10104,10207))
+        # R700 can also appear on the ground. Give the two exclusive weapons
+        # most of the airdrops and occasionally include the R700.
+        weapon = self.rng.choices((*AIRDROP_ONLY_WEAPONS, 10101), weights=(2, 2, 1))[0]
         spec = WEAPONS[weapon]
+        reserve = {10105: 10, 10207: 60, 10101: 15}[weapon]
+        optic = 40302 if weapon == 10105 else self.rng.choice((40302,40303))
         extras = ((200103,1),(201003,1),(200903,1),(70003,2),(50001,2),(50002,2),
-                  (self.rng.choice((40302,40303)),1))
-        return [(weapon,spec.kind,1,spec.capacity),(spec.ammunition,3,spec.capacity*8,0)]+[
+                  (optic,1))
+        return [(weapon,spec.kind,1,spec.capacity),(spec.ammunition,3,reserve,0)]+[
             (template,SPAWNABLE_EXTRA_ITEMS[template].kind,count,0) for template,count in extras]
 
     def status(self, now):

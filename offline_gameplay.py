@@ -15,7 +15,8 @@ from offline_motion import actor_motion,actor_actions
 from offline_doors import DoorState
 from offline_inventory import Item,OfflineInventory
 from offline_ground_loot import OfflineGroundLoot,MAX_GROUND_STACKS
-from offline_weapons import WEAPONS,AMMUNITION,RELOAD_TIMINGS,is_weapon,reload_duration,magazine_capacity
+from offline_weapons import (WEAPONS, AMMUNITION, RELOAD_TIMINGS, choose_ground_weapon,
+                             is_weapon, reload_duration, magazine_capacity)
 from offline_vehicles import LAND_VEHICLES
 from offline_vitals import Vitals
 from offline_throwables import Throws
@@ -575,7 +576,7 @@ class OfflineGameplay:
         if len(self.ground_loot.stacks)>MAX_GROUND_STACKS-2:
             return []
         picks=self.scatter_random
-        template=sorted(WEAPONS)[len(self.ground_loot.stacks)//2%len(WEAPONS)]
+        template=choose_ground_weapon(picks)
         spec=WEAPONS[template]
         angle=picks.uniform(0,2*math.pi)
         distance=picks.uniform(self.SCATTER_MIN,self.SCATTER_MAX)

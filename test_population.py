@@ -1,4 +1,5 @@
 """Terrain screening, finite world generation and reversible-object messages."""
+from collections import Counter
 import struct
 import unittest
 import random
@@ -10,6 +11,7 @@ from offline_population import WorldPopulation
 from offline_bots import BotRoster, POSITION_MARKER
 from offline_ground_survey import GroundSurvey
 from offline_items import EXTRA_ITEMS
+from offline_weapons import ADVANCED_WEAPONS, WEAPONS, choose_ground_weapon
 from test_control_panel import ready_game, jeep_template
 
 
@@ -19,6 +21,14 @@ class Surface:
 
 
 class PopulationTests(unittest.TestCase):
+    def test_ground_weapon_rolls_exclude_airdrop_guns_and_make_advanced_guns_rarer(self):
+        rng = random.Random(11)
+        rolls = Counter(choose_ground_weapon(rng) for _ in range(6000))
+        self.assertEqual(set(rolls), WEAPONS.keys() - {10105, 10207})
+        common = rolls.keys() - ADVANCED_WEAPONS
+        self.assertLess(2 * max(rolls[gun] for gun in ADVANCED_WEAPONS),
+                        min(rolls[gun] for gun in common))
+
     def test_landing_cell_spawns_loot_while_floor_sampling_and_vehicles_wait(self):
         from types import SimpleNamespace
 
