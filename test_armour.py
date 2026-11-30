@@ -19,13 +19,13 @@ def put(iv,template,slot,condition=None):
 class ArmourTests(unittest.TestCase):
     def test_only_equipped_corresponding_region_protects_and_partial_break_is_bounded(self):
         iv=OfflineInventory()
-        helmet=put(iv,200103,10);vest=put(iv,201001,12,3)
+        helmet=put(iv,200103,10);vest=put(iv,201001,12,30)
         hit=absorb_bullet(iv,20,'torso')
-        self.assertEqual((hit.damage,hit.absorbed,hit.before,hit.after),(17,3,3,0))
+        self.assertEqual((hit.damage,hit.absorbed,hit.before,hit.after),(17,3,30,0))
         self.assertEqual(iv.items[1,10],helmet)
         self.assertEqual(absorb_bullet(iv,20,'torso').damage,20)
         hit=absorb_bullet(iv,20,'head')
-        self.assertEqual((hit.damage,hit.absorbed,iv.items[1,10].durability),(9,11,2289))
+        self.assertEqual((hit.damage,hit.absorbed,iv.items[1,10].durability),(9,11,2240))
         before=dict(iv.items)
         self.assertEqual(absorb_bullet(iv,20,'limb').damage,20)
         self.assertEqual(iv.items,before)
@@ -35,8 +35,8 @@ class ArmourTests(unittest.TestCase):
 
     def test_fresh_levels_use_original_defense_facts_as_local_percentages(self):
         for template,slot,region,remaining,hp_loss in (
-                (200101,10,'head',794,14),(200102,10,'head',1492,12),(200103,10,'head',2289,9),
-                (201001,12,'torso',1994,14),(201002,12,'torso',2192,12),(201003,12,'torso',2489,9)):
+                (200101,10,'head',740,14),(200102,10,'head',1440,12),(200103,10,'head',2240,9),
+                (201001,12,'torso',1940,14),(201002,12,'torso',2140,12),(201003,12,'torso',2440,9)):
             iv=OfflineInventory();put(iv,template,slot)
             hit=absorb_bullet(iv,20,region)
             self.assertEqual((hit.damage,hit.after),(hp_loss,remaining))
@@ -55,7 +55,10 @@ class ArmourTests(unittest.TestCase):
         iv.transfer((2,2),(1,12),1)
         self.assertEqual(iv.items[1,12],item)
         ground=OfflineGroundLoot();iv.weapon_magazines[iv.items[1,1].uid]=30
-        ground.add(iv.items.pop((1,12)),(1000,2000,3000))
+        dropped=ground.add(iv.items.pop((1,12)),(1000,2000,3000))
+        message,body=dropped.spawn()
+        self.assertEqual(message,0x821)
+        self.assertEqual(struct.unpack_from('>5I',body,len(body)-29),(201003,1,dropped.entity,0,7))
         inventory,world,_,_=restore(snapshot(iv,ground,30,1))
         self.assertEqual(list(world.stacks.values())[-1].item.durability,7)
         data=item_fields(item);self.assertEqual(read_item(data),item)
@@ -66,7 +69,7 @@ class ArmourTests(unittest.TestCase):
         with self.assertRaises(ValueError):read_item(dict(kind=3,template=30001,uid=99,count=1,durability=3))
 
     def test_ai_damage_updates_armour_hp_and_feedback_without_reloading_weapon(self):
-        game,bots,ai,uid=setup();put(game.inventory,201002,12,24)
+        game,bots,ai,uid=setup();put(game.inventory,201002,12,180)
         p=game.player_position;impact=(p[0],p[1],p[2]+90)
         replies=ai.damage_player(uid,impact)
         self.assertEqual([m for m,b in replies],[0x3e82,0x1069,0x11eb])
@@ -79,6 +82,20 @@ class ArmourTests(unittest.TestCase):
         game.vitals.damage(1000);before=game.inventory.items[1,12]
         self.assertEqual(ai.damage_player(uid,impact),[])
         self.assertEqual(game.inventory.items[1,12],before)
+
+    def test_fresh_vest_can_break_before_death_and_last_condition_is_sent(self):
+        game,bots,ai,uid=setup()
+        put(game.inventory,201003,12)
+        x,y,z=game.player_position
+        for _ in range(7):
+            replies=ai.damage_player(uid,(x,y,z+90))
+        self.assertEqual((game.vitals.current,game.inventory.items[1,12].durability),(618,0))
+        self.assertEqual(struct.unpack_from('>I',replies[0][1],34)[0],0)
+
+        put(game.inventory,201003,12,1)
+        replies=ai.damage_player(uid,(x,y,z+90))
+        self.assertEqual((game.vitals.current,game.inventory.items[1,12].durability),(498,0))
+        self.assertEqual((replies[0][0],struct.unpack_from('>I',replies[0][1],34)[0]),(0x3e82,0))
 
     def test_failed_durability_commit_does_not_spend_condition_or_change_hp(self):
         game,bots,ai,uid=setup();item=put(game.inventory,201001,12)

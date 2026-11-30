@@ -67,13 +67,14 @@ class WorldParcels:
         _, items = self.parcels[entity]
         body = struct.pack('>II', entity, len(items))
         for slot, stack in items.items():
-            # The native parcel list uses kinds 1/2 for guns and the
-            # generic two-word variant 3 for every other template.
-            weapon = is_weapon(stack.item)
-            kind = stack.item.kind if weapon else 3
-            body += struct.pack('>4I',slot,kind,stack.item.template,stack.item.count)
-            if weapon:
-                body += bytes(4)
+            item=stack.item
+            condition=item.current_durability
+            # The three-word item branch supplies the pickup UI with template,
+            # count and condition. The two-word branch leaves condition zero.
+            kind=item.kind if is_weapon(item) else 1 if condition is not None else 3
+            body+=struct.pack('>4I',slot,kind,item.template,item.count)
+            if kind in (1,2):
+                body+=struct.pack('>I',condition or 0)
         return 0x3b61, body
 
     def handle(self, message, body):

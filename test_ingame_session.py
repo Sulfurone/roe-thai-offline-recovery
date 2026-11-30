@@ -683,7 +683,7 @@ class IngameSessionTests(unittest.TestCase):
                         roster.actors[bot_uid]['position']=(326000,271700,6500)
                         games[0].vitals.current=240
                         if armour:
-                            games[0].inventory.items[1,12]=Item(20,201002,0x100120,1,durability=72)
+                            games[0].inventory.items[1,12]=Item(20,201002,0x100120,1,durability=540)
                             games[0].inventory.next_uid=max(games[0].inventory.next_uid,0x100121)
                         hp=[];firing=[];feedback=[];dead=None;conditions=[];native_messages=[]
                         deadline=time.monotonic()+5
@@ -713,7 +713,7 @@ class IngameSessionTests(unittest.TestCase):
                         self.assertEqual(firing,[0,1]*(3 if armour else 2))
                         self.assertEqual(len(feedback),3 if armour else 2)
                         if armour:
-                            self.assertEqual(conditions,[24,0])
+                            self.assertEqual(conditions,[180,0])
                             self.assertEqual(games[0].inventory.items[1,12].durability,0)
                         self.assertEqual(dead,struct.pack('>IQ',0,256))
                         self.assertEqual(ais[0].brains[bot_uid].magazine,27 if armour else 28)

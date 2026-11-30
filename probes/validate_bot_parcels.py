@@ -30,8 +30,10 @@ for message,body in packets:
             raise ValueError('Native parcel header differs')
         for slot,stack in items.items():
             item=stack.item
-            expected=(slot,item.kind if is_weapon(item) else 3,item.template,item.count)
-            if struct.unpack_from('<4I',decoded,8+20*(slot-1))!=expected:
+            condition=item.current_durability
+            kind=item.kind if is_weapon(item) else 1 if condition is not None else 3
+            expected=(slot,kind,item.template,item.count,condition or 0)
+            if struct.unpack_from('<5I',decoded,8+20*(slot-1))!=expected:
                 raise ValueError(f'Native parcel slot {slot} differs')
     checks.append(dict(message=hex(message),body_bytes=len(body),decode=result))
 report=dict(passed=True,slots=len(items),checks=checks,limitation='Original DTO decode; model and search UI require live confirmation')

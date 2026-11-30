@@ -40,8 +40,14 @@ class Item:
     parts: tuple = ()
     durability: int | None = None
 
-    def wire(self,magazine=0, *, expiration=None):
+    @property
+    def current_durability(self):
         spec=EXTRA_ITEMS.get(self.template)
+        if self.kind!=20 or spec is None or not spec.durability:
+            return None
+        return spec.durability if self.durability is None else self.durability
+
+    def wire(self,magazine=0, *, expiration=None):
         # OBJECT_INFO has only empty / unique / stack union branches. These
         # are unrelated to ItemTable.mCategory (ammo=3, parts=4, etc.).
         weapon=is_weapon(self)
@@ -62,8 +68,7 @@ class Item:
             # the remaining, still unidentified attributes at the old zero.
             attributes=((30000 if 10401<=self.template<=10403 else 100000,0,0,0,20,
                          magazine_capacity(self),0) if weapon else (0,)*7)
-            condition=(self.durability if self.durability is not None else spec.durability) if self.kind==20 and spec else 0
-            extra=struct.pack('>9I',condition,
+            extra=struct.pack('>9I',self.current_durability or 0,
                               *attributes,len(rows))
             extra+=b''.join(struct.pack('>3I',*row) for row in rows)+bytes(4)
         elif wire_kind==2:

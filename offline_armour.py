@@ -1,12 +1,15 @@
 """Local bullet armour rule using original Thai defense/durability facts.
 
-Interpreting nDEF/nDEFHead as percentages and spending absorbed damage as
-condition are explicit local rules, not recovered original server formulas.
+Interpreting nDEF/nDEFHead as percentages and deriving wear from incoming
+bullet damage are explicit local rules, not recovered original server formulas.
 Hit regions are supplied by the local geometric body approximation, not by
 guessing the opaque native character-hit part enum.
 """
 from dataclasses import dataclass,replace
 from offline_items import EXTRA_ITEMS
+
+
+DURABILITY_PER_DAMAGE=3
 
 
 @dataclass(frozen=True)
@@ -27,13 +30,15 @@ def absorb_bullet(inventory,amount,region):
     slot=10 if region=='head' else 12
     item=inventory.items.get((1,slot))
     spec=EXTRA_ITEMS.get(item.template) if item is not None else None
-    if item is None or item.kind!=20 or spec is None or spec.slot!=slot or not spec.durability:return plain
-    before=spec.durability if item.durability is None else item.durability
-    if type(before) is not int or not 0<=before<=spec.durability:return plain
+    if item is None or spec is None or spec.slot!=slot:return plain
+    before=item.current_durability
+    if type(before) is not int or not 0<before<=spec.durability:return plain
     rating=spec.head_defense if region=='head' else spec.defense
-    absorbed=min(before,amount*rating//100)
-    if not absorbed:return plain
-    after=before-absorbed
+    # The shot that breaks the armour gets only the protection its remaining
+    # durability can support. Ordinary hits still use the full defence rating.
+    wear=min(before,amount*DURABILITY_PER_DAMAGE)
+    absorbed=wear*rating//(100*DURABILITY_PER_DAMAGE)
+    after=before-wear
     inventory.items[1,slot]=replace(item,durability=after)
     return ArmourHit(amount-absorbed,absorbed,slot,item.uid,before,after)
 

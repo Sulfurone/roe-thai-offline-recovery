@@ -3,6 +3,7 @@ from pathlib import Path
 import struct
 import unittest
 
+from offline_armour import absorb_bullet
 from offline_bot_parcels import WorldParcels
 from offline_supply_drops import SupplyDrops
 from offline_zone_schedule import ZonePlan,ZoneSchedule
@@ -26,6 +27,45 @@ def scenario(terrain=None):
 
 
 class SupplyTests(unittest.TestCase):
+    def test_airdrop_armour_lists_full_condition_and_replaces_broken_equipment(self):
+        game,_,parcels,drops=scenario()
+        position=game.player_position
+        for cargo_uid in (1001,1002):
+            entity=parcels.add_airdrop(cargo_uid,position,drops.loot())
+            (message,body),=parcels.handle(0x656f,struct.pack('>Q',cargo_uid))
+            self.assertEqual(message,0x3b61)
+            self.assertEqual(struct.unpack_from('>2I',body),(entity,9))
+            rows={}
+            offset=8
+            while offset<len(body):
+                slot,kind,template,count=struct.unpack_from('>4I',body,offset)
+                offset+=16
+                condition=None
+                if kind in (1,2):
+                    condition,=struct.unpack_from('>I',body,offset)
+                    offset+=4
+                rows[template]=(slot,kind,count,condition)
+            self.assertEqual(offset,len(body))
+            self.assertEqual(rows[70003][1:],(3,2,None))
+            for template,equip_slot,full in ((200103,10,2300),(201003,12,2500)):
+                slot,kind,count,condition=rows[template]
+                self.assertEqual((kind,count,condition),(1,1,full))
+                request=struct.pack('>IIQBHB3iB',entity,slot,game.actor_uid,0,0,1,*position,0)
+                replies=parcels.handle(0x3b63,request)
+                self.assertEqual(replies[0][0],0x3e82)
+                self.assertEqual(struct.unpack_from('>I',replies[0][1],34)[0],full)
+                self.assertEqual(game.inventory.items[1,equip_slot].current_durability,full)
+                if cargo_uid==1002:
+                    message,body=replies[1]
+                    self.assertEqual(message,0x821)
+                    self.assertEqual(struct.unpack_from('>I',body,len(body)-13)[0],0)
+            if cargo_uid==1001:
+                for region in ('head','torso'):
+                    self.assertEqual(absorb_bullet(game.inventory,900,region).after,0)
+        self.assertEqual({(stack.item.template,stack.item.durability) for stack in game.ground_loot.stacks.values()
+                          if stack.item.current_durability is not None},
+                         {(200103,0),(201003,0)})
+
     def test_timed_flyby_cargo_landing_pickup_and_expiration(self):
         game,zones,parcels,drops=scenario()
         self.assertEqual(drops.tick(500),[])

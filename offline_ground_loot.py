@@ -30,7 +30,9 @@ class GroundStack:
         body=struct.pack('>IQI',self.item.template,self.entity,len(name))+name
         body+=struct.pack('>I',1)+b'\0'+struct.pack('>I',1)+b'\0'
         body+=struct.pack('>3iBfI',*self.position,0,0.,1)
-        body+=struct.pack('>IQB5I',0,0,2,self.item.template,self.item.count,self.entity,0,0)
+        # Subtype 2 keeps count and durability in separate DWORDs.
+        body+=struct.pack('>IQB5I',0,0,2,self.item.template,self.item.count,self.entity,0,
+                          self.item.current_durability or 0)
         body+=bytes(4)+struct.pack('>IB',0,0)
         return 0x821,body
 

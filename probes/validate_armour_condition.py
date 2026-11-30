@@ -1,4 +1,4 @@
-"""Original Thai durability DTO writer/factory/getter with worn/broken armour.
+"""Original Thai inventory and ground durability consumers with worn/broken armour.
 
 Only item allocation is replaced by an emulator buffer. No UI or renderer.
 """
@@ -11,6 +11,7 @@ from unicorn.x86_const import UC_X86_REG_EAX,UC_X86_REG_ESP,UC_X86_REG_EIP
 
 sys.path.insert(0,str(ROOT))
 from offline_inventory import Item,OfflineInventory
+from offline_ground_loot import GroundStack
 from offline_items import EXTRA_ITEMS
 
 tables=json.loads((ROOT/'private/gameplay-catalog/original-item-defaults.json').read_text(encoding='utf8'))
@@ -44,6 +45,13 @@ for ident,spec in EXTRA_ITEMS.items():
         c.uc.mem_write(c.OBJECT,native);c.invoke(0xfe87b0,0,[c.OBJECT])
         actual=c.invoke(0x1ad7c20,object_address,[])
         if actual!=condition:raise ValueError(('Worn/broken condition differs',ident,condition,actual,bytes(c.uc.mem_read(c.OBJECT+0x9e,12)).hex()))
+        message,wire=GroundStack(0x400001,(1000,1000,1000),item).spawn()
+        result=c.decode_server(message,wire)
+        if result['code'] or result['consumed']!=result['bytes']:raise ValueError(result)
+        c.uc.mem_write(object_address,bytes(0x500))
+        c.invoke(0x106e700,object_address,[c.ROOT_OBJECT+10])
+        if (c.invoke(0x106eaa0,object_address,[]),c.invoke(0x106ea90,object_address,[]))!=(1,condition):
+            raise ValueError(('Ground count or durability differs',ident,condition))
         checks.append(dict(template=ident,condition=actual))
 report=dict(passed=True,checks=checks,limitation='Original codec/factory setter/getter with synthetic allocation; no original defense formula or HUD/rendering proof')
 (ROOT/'private/typed-gameplay/armour-condition-validation.json').write_text(json.dumps(report,indent=2),encoding='utf8')

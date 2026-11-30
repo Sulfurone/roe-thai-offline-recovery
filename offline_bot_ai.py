@@ -585,7 +585,7 @@ class BotAI:
         region=local_region(impact,g.player_position)
         previous=dict(g.inventory.items) if g.inventory is not None else None
         armour=absorb_bullet(g.inventory,self.bullet_damage,region)
-        if armour.absorbed:
+        if armour.slot is not None:
             try:g.save_state()
             except (OSError,ValueError):
                 g.inventory.items=previous
@@ -593,7 +593,7 @@ class BotAI:
         was_downed=g.vitals.downed
         applied=g.vitals.damage(armour.damage)
         if not applied:return []
-        replies=([g.inventory.delta([(1,armour.slot)])] if armour.absorbed else [])
+        replies=([g.inventory.delta([(1,armour.slot)])] if armour.slot is not None else [])
         replies.extend([g.vitals.packet(g.actor_uid),hit_feedback(uid,g.actor_uid,
             tuple(round(v-p) for v,p in zip(impact,g.player_position)),2,applied,not g.vitals.alive)]
         )
