@@ -204,7 +204,7 @@ class BotModeTests(unittest.TestCase):
         self.assertLess(actor['position'][0],far[0])
         self.assertTrue(actor['zone_running'])
 
-    def test_safe_zone_does_not_extend_player_detection_range(self):
+    def test_remote_enemy_searches_the_players_area_before_it_can_see_them(self):
         game,bots,ai,uid=setup()
         bots.streamed=bots.keep_loaded=True
         bots.active.add(uid)
@@ -215,14 +215,39 @@ class BotModeTests(unittest.TestCase):
         bots.zones=SimpleNamespace(migration_target=lambda _:zone)
 
         game.accept_self_position(player,100)
-        ai.tick(100)
+        packets=ai.tick(100)
         self.assertNotIn(uid,ai.detailed)
-        self.assertNotEqual(ai.brains[uid].opponent,game.actor_uid)
+        self.assertEqual(ai.brains[uid].phase,'hunt_player')
+        self.assertIsNone(ai.brains[uid].opponent)
+        self.assertLess(math.dist(actor['position'],player),math.dist(start,player))
+        self.assertNotIn(0x11d4,[mid for mid,_ in packets])
         near=(start[0]-ai.DETECT_DISTANCE+10,start[1],start[2])
         game.accept_self_position(near,101)
         ai.tick(101)
         self.assertIn(uid,ai.detailed)
         self.assertEqual(ai.brains[uid].opponent,game.actor_uid)
+
+    def test_enemy_searches_while_player_is_obscured_and_ignores_teammates(self):
+        from test_bot_squads import setup as squad_setup
+        game,bots,squads,ai,_=squad_setup()
+        ally=bots.FIRST_UID
+        enemy=ally+3
+        start=(127000,121000,6505)
+        bots.actors[enemy]['position']=start
+        bots.actors[ally]['position']=(120000,120800,6505)
+        for uid in range(enemy+1,enemy+4):
+            bots.actors[uid]['position']=(160000,160000,6505)
+        bots.zones=SimpleNamespace(migration_target=lambda _:
+                                   SimpleNamespace(x=120000,y=120000,radius=38000))
+        with patch.object(ai.visibility,'sight_clear',return_value=False):
+            ai.tick(100)
+            packets=ai.tick(100.5)
+        self.assertEqual(ai.brains[enemy].phase,'hunt_player')
+        self.assertIsNone(ai.brains[enemy].target)
+        self.assertLess(math.dist(bots.actors[enemy]['position'],game.player_position),
+                        math.dist(start,game.player_position))
+        self.assertEqual(bots.actors[ally]['position'],(120000,120800,6505))
+        self.assertNotIn(0x11d4,[mid for mid,_ in packets])
 
     def test_outside_enemy_keeps_running_until_inside_on_both_simulation_paths(self):
         from test_bot_squads import setup as squad_setup

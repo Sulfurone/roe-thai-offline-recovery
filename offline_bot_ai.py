@@ -153,6 +153,11 @@ class BotAI:
     RELOAD_SECONDS=3.
     DETECT_DISTANCE=14000
     FIRE_DISTANCE=11000
+    PLAYER_SEARCH_RANGE=40000
+    PLAYER_SEARCH_CELL=3200
+    PLAYER_SEARCH_REFRESH=3.
+    OFFSCREEN_SEARCH_LIMIT=4
+    IMMEDIATE_RIVAL_DISTANCE=3500
     WALK_SPEED=220
     RUN_SPEED=720  # Original standing sprint speed from the client's movement reports.
     SWIM_SPEED=260
@@ -198,6 +203,10 @@ class BotAI:
         self.shots=deque(maxlen=128)
         self.offscreen_at = 0.
         self.offscreen_cursor = 0
+        self.offscreen_search_cursor = 0
+        self.offscreen_searchers = {}
+        self.player_search_area = None
+        self.player_search_at = 0.
         self.active_cursor = 0
         self.actor_updates = {}
         self.zone_update_at = 0.
@@ -260,6 +269,7 @@ class BotAI:
         if mode==self.mode:return []
         self.mode=mode
         self.shots.clear()
+        self.offscreen_searchers.clear()
         replies=[]
         for brain in self.brains.values():
             if self.bots.visible(brain.uid):replies.extend(self.stop(brain))
@@ -547,6 +557,49 @@ class BotAI:
                                      (*g.player_position[:2],g.player_position[2]+90),
                                      close_smoke=True))
 
+    def sample_player_search(self, now, zone, active):
+        game=self.game
+        control=getattr(self.population,'control',None)
+        in_land_vehicle=game.seated and control is not None and control.active_vehicle in control.vehicles
+        if (self.mode!='combat' or zone is None or game.deployment_phase not in ('ground','landed')
+                or not game.actor_ready or not game.vitals.current or not (active or in_land_vehicle)):
+            self.player_search_area=None
+        elif self.player_search_area is None or now>=self.player_search_at:
+            cell=self.PLAYER_SEARCH_CELL
+            self.player_search_area=tuple(round(value/cell)*cell for value in game.player_position[:2])
+            self.player_search_at=now+self.PLAYER_SEARCH_REFRESH
+        return self.player_search_area
+
+    def player_search_destination(self, uid, point, now, zone, area):
+        if (area is None or self.bots.same_team(uid,self.game.actor_uid)
+                or self.outside_circle(point,zone)
+                or math.dist(point[:2],self.game.player_position[:2])>self.PLAYER_SEARCH_RANGE):
+            return None
+        # Search different sides of a coarse area. The actual aim ray is
+        # only created by a separate, unobstructed observation.
+        angle=math.tau*((uid+int(now//16))%8)/8
+        offset=1400+350*(uid%4)
+        dx=area[0]+offset*math.cos(angle)-zone.x
+        dy=area[1]+offset*math.sin(angle)-zone.y
+        distance=math.hypot(dx,dy)
+        radius=zone.radius-min(700,zone.radius*.15)
+        scale=radius/distance if distance>radius else 1
+        return zone.x+dx*scale,zone.y+dy*scale,point[2]
+
+    def search_player_area(self, brain, destination, dt):
+        actor=self.bots.actors[brain.uid]
+        if brain.phase!='hunt_player':
+            self.events.append(dict(action='bot_hunt_player',uid=brain.uid,area=destination[:2]))
+        if actor.pop('zone_running',False):
+            brain.route.clear()
+        brain.phase='hunt_player'
+        brain.opponent=brain.target=brain.last_known=None
+        brain.visible=False
+        brain.loot_entity=None
+        actor.setdefault('ground_wire_position',actor['position'])
+        return self.stop_firing(brain)+self.walk_towards(brain.uid,destination,dt,
+                                                        speed=self.RUN_SPEED,arrival=450)
+
     def enemy_in_sight(self,uid,point,now,active,rivals):
         if active and self.player_in_sight(uid,point):
             return self.game.actor_uid
@@ -557,7 +610,7 @@ class BotAI:
         if now>=brain.sense_at:
             brain.sense_at=now+.2
             opponent=self.enemy_in_sight(brain.uid,point,now,active,rivals)
-            if opponent!=brain.opponent:
+            if opponent!=brain.opponent and (brain.phase!='hunt_player' or opponent==g.actor_uid):
                 brain.phase='search'
                 brain.target=None
             brain.opponent=opponent
@@ -808,24 +861,42 @@ class BotAI:
                                 damage=before - hp.current, current=hp.current))
         return replies
 
-    def offscreen_fights(self, now, zone, active):
+    def offscreen_fights(self, now, zone, active, search_area):
         if now < self.offscreen_at:
             return []
         self.offscreen_at = now + .17
         hidden = [uid for uid,actor in self.bots.actors.items() if not self.is_detailed(uid)
                   and not actor.get('vehicle_config') and self.bots.vitals[uid].current
                   and not actor.get('airborne')]
+        candidates=[]
+        if search_area is not None:
+            for uid in hidden:
+                point=self.bots.actors[uid]['position']
+                destination=self.player_search_destination(uid,point,now,zone,search_area)
+                if destination is not None:
+                    candidates.append((math.dist(point[:2],search_area),uid,destination))
+        self.offscreen_searchers={uid:destination for _,uid,destination
+                                  in sorted(candidates)[:self.OFFSCREEN_SEARCH_LIMIT]}
         if not hidden:
             return []
         start = self.offscreen_cursor % len(hidden)
         self.offscreen_cursor += 2
         replies = []
-        for uid in (hidden[start:] + hidden[:start])[:2]:
+        selected=(hidden[start:] + hidden[:start])[:2]
+        if self.offscreen_searchers:
+            hunters=tuple(self.offscreen_searchers)
+            hunter=hunters[self.offscreen_search_cursor%len(hunters)]
+            self.offscreen_search_cursor+=1
+            if hunter not in selected:
+                selected.append(hunter)
+        for uid in selected:
             actor=self.bots.actors[uid]
             brain=self.brain_for(uid,now)
             if self.squads and uid in self.squads.rescues:
                 continue
-            elapsed=.17 if brain.offscreen_update is None else min(.5,now-brain.offscreen_update)
+            destination=self.offscreen_searchers.get(uid)
+            limit=.8 if destination is not None else .5
+            elapsed=.17 if brain.offscreen_update is None else min(limit,now-brain.offscreen_update)
             brain.offscreen_update=now
             point=actor['position']
             origin=(*point[:2],point[2]+150)
@@ -857,6 +928,11 @@ class BotAI:
             brain.sense_at=0  # Recheck immediately when entering local detail.
             if (self.detailed is not None and self.bots.visible(uid)
                     and self.rescue_target(uid,threatened=brain.visible) is not None):
+                continue
+            if (destination is not None and now-brain.created>=self.WARMUP and brain.magazine and not brain.heal_at
+                    and (victim is None or math.dist(point,self.bots.actors[victim]['position'])
+                         >self.IMMEDIATE_RIVAL_DISTANCE)):
+                replies.extend(self.search_player_area(brain,destination,elapsed))
                 continue
             if victim is None:
                 if brain.contact_phase!='investigate' or now-brain.contact_at>self.MEMORY_SECONDS:
@@ -1137,8 +1213,10 @@ class BotAI:
 
     def offscreen_engaged(self,uid):
         brain=self.brains.get(uid)
-        return brain is not None and (brain.visible and brain.opponent is not None
-                                      or brain.contact_phase=='investigate' and brain.last_known is not None)
+        return brain is not None and (
+            brain.phase=='hunt_player' and uid in self.offscreen_searchers
+            or brain.visible and brain.opponent is not None
+            or brain.contact_phase=='investigate' and brain.last_known is not None)
 
     def offscreen_zone(self, now):
         if self.bots.zones is None or not self.bots.streamed or now<self.zone_update_at:return []
@@ -1259,10 +1337,11 @@ class BotAI:
         rivals = self.mode == 'combat' and self.bots.count > 1
         actors=tuple(self.bots.active_actors())
         zone=self.bots.zones.migration_target(now) if self.bots.zones is not None else None
+        search_area=None if settling else self.sample_player_search(now,zone,active)
         if self.bots.keep_loaded:
             surface_actors=[]
             for uid,actor in actors:
-                if actor.get('airborne'):
+                if actor.get('airborne') or not self.bots.vitals[uid].alive:
                     continue
                 distance=math.dist(actor['position'][:2],g.player_position[:2])
                 if distance<=self.DETAIL_RANGE:
@@ -1299,7 +1378,7 @@ class BotAI:
             replies.extend(self.driving.tick(now,self.motion_tick(now),self.mode=='combat',should_dismount))
             self.events.extend(self.driving.events)
         if not settling and self.mode=='combat':
-            replies.extend(self.offscreen_fights(now,zone,active))
+            replies.extend(self.offscreen_fights(now,zone,active,search_area))
             replies.extend(self.offscreen_squads(now))
         if not settling and self.mode!='target':replies.extend(self.offscreen_zone(now))
         if self.detailed is not None:
@@ -1386,6 +1465,13 @@ class BotAI:
                 if following is not None:
                     actor.pop('zone_running',None)
                     replies.extend(following)
+                    continue
+            if (search_area is not None and now-brain.created>=self.WARMUP and brain.magazine
+                    and not brain.heal_at and not investigating
+                    and not (visible and (brain.opponent==g.actor_uid or distance<=self.IMMEDIATE_RIVAL_DISTANCE))):
+                destination=self.player_search_destination(uid,point,now,zone,search_area)
+                if destination is not None:
+                    replies.extend(self.search_player_area(brain,destination,dt))
                     continue
             if zone_destination is not None and not (visible or investigating):
                 brain.heal_at=0
