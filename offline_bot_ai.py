@@ -522,27 +522,35 @@ class BotAI:
     def investigate_shot(self,brain,point,now):
         if brain.last_known is not None:
             return
+        candidate = None
         for fired_at,shooter,origin in reversed(self.shots):
             if fired_at<=brain.heard_at or not 0<=now-fired_at<=self.HEAR_SECONDS:
                 continue
             if (shooter==brain.uid or self.bots.same_team(brain.uid,shooter)
                     or math.dist(point,origin)>self.HEAR_DISTANCE):
                 continue
-            brain.heard_at=brain.contact_at=fired_at
-            brain.last_known=origin
+            if candidate is None or shooter==self.game.actor_uid:
+                candidate=(fired_at,origin)
+            if shooter==self.game.actor_uid:
+                break
+        if candidate is not None:
+            brain.heard_at=brain.contact_at=candidate[0]
+            brain.last_known=candidate[1]
             brain.contact_phase='investigate'
             brain.search_step=-1
-            break
+
+    def player_in_sight(self,uid,point):
+        g=self.game
+        return (not self.bots.same_team(uid,g.actor_uid)
+                and math.dist(point,g.player_position)<=self.DETECT_DISTANCE
+                and self.sight_clear((*point[:2],point[2]+150),
+                                     (*g.player_position[:2],g.player_position[2]+90),
+                                     close_smoke=True))
 
     def enemy_in_sight(self,uid,point,now,active,rivals):
-        g=self.game
-        origin=(*point[:2],point[2]+150)
-        target=(*g.player_position[:2],g.player_position[2]+90)
-        if (active and not self.bots.same_team(uid,g.actor_uid)
-                and math.dist(point,g.player_position)<=self.DETECT_DISTANCE
-                and self.sight_clear(origin,target,close_smoke=True)):
-            return g.actor_uid
-        return self.find_rival(uid,point,origin,now) if rivals else None
+        if active and self.player_in_sight(uid,point):
+            return self.game.actor_uid
+        return self.find_rival(uid,point,(*point[:2],point[2]+150),now) if rivals else None
 
     def observe(self,brain,point,now,active,rivals):
         g=self.game
@@ -800,7 +808,7 @@ class BotAI:
                                 damage=before - hp.current, current=hp.current))
         return replies
 
-    def offscreen_fights(self, now):
+    def offscreen_fights(self, now, zone, active):
         if now < self.offscreen_at:
             return []
         self.offscreen_at = now + .17
@@ -821,6 +829,26 @@ class BotAI:
             brain.offscreen_update=now
             point=actor['position']
             origin=(*point[:2],point[2]+150)
+            follows_player=self.squads and self.squads.follows_player(uid)
+            if (self.outside_circle(point,zone) and not follows_player
+                    or follows_player and self.squads.follow_destination(uid,now) is not None):
+                brain.opponent=None
+                brain.visible=False
+                brain.last_known=None
+                brain.sense_at=0
+                continue
+            if (active and self.bots.visible(uid) and now-brain.created>=self.WARMUP
+                    and self.player_in_sight(uid,point)):
+                brain.opponent=self.game.actor_uid
+                brain.visible=True
+                brain.sense_at=0
+                brain.phase='chase'
+                brain.last_known=(*self.game.player_position[:2],self.game.player_position[2]+90)
+                actor.pop('zone_running',None)
+                actor.setdefault('ground_wire_position',point)
+                replies.extend(self.walk_towards(uid,brain.last_known,elapsed,speed=self.RUN_SPEED,
+                                                 arrival=1800))
+                continue
             victim=(self.find_rival(uid,point,origin,now) if self.rival_ready(uid,now)
                     and not self.in_water(point) else None)
             brain.opponent=victim
@@ -868,16 +896,25 @@ class BotAI:
         return replies
 
     def follow_squad(self, brain, now, dt):
+        follows_player=self.squads and self.squads.follows_player(brain.uid)
+        if follows_player and self.driving is not None:
+            car=self.driving.pickup_vehicle(brain.uid,now)
+            if car is not None:
+                brain.phase='follow_squad'
+                board=self.driving.board_passenger(brain.uid,car)
+                if board:
+                    return self.stop_firing(brain)+board
+                return self.walk_towards(brain.uid,car.vehicle_position,dt,speed=self.RUN_SPEED,arrival=300)
         destination=self.squads.follow_destination(brain.uid,now) if self.squads else None
         if destination is None:return None
-        if self.bots.zones is not None:
+        if self.bots.zones is not None and not follows_player:
             zone=self.bots.zones.migration_target(now)
             if zone is not None and not self.inside_safe_zone(destination,zone):
                 brain.phase='zone_hold'
                 return self.stop_walking(brain.uid)
         brain.phase='follow_squad'
         brain.loot_entity=None
-        if self.is_detailed(brain.uid):
+        if not follows_player and self.is_detailed(brain.uid):
             driving = self.drive_towards(brain, destination, now, dt)
             if driving is not None:
                 return driving
@@ -925,8 +962,9 @@ class BotAI:
             elapsed=min(3.,max(0,now-previous))
             packets=(self.rescue_teammate(brain,now,elapsed,threatened=brain.visible)
                      if self.detailed is not None and self.bots.visible(uid) else None)
-            if (packets is None and self.zone_destination(actor,now) is None
-                    and not self.offscreen_engaged(uid) and not brain.heal_at and not brain.reload_at):
+            if (packets is None and (self.squads.follows_player(uid)
+                    or self.zone_destination(actor,now) is None
+                    and not self.offscreen_engaged(uid) and not brain.heal_at and not brain.reload_at)):
                 packets=self.follow_squad(brain,now,elapsed)
             if packets:
                 # Remote movement remains server-side outside client interest;
@@ -1032,6 +1070,10 @@ class BotAI:
         return self.zone_goal(actor['position'],zone)
 
     @staticmethod
+    def outside_circle(point, zone):
+        return zone is not None and math.dist(point[:2],(zone.x,zone.y))>max(5,zone.radius)
+
+    @staticmethod
     def inside_safe_zone(point, zone):
         # Keep some room for local movement without moving the whole roster to
         # the center. Scale the margin down as the circle shrinks.
@@ -1094,15 +1136,21 @@ class BotAI:
         self.zone_update_at=now+interval
         replies=[]
         remote=[]
+        zone=self.bots.zones.migration_target(now)
         for uid,actor in self.bots.actors.items():
             if (self.is_detailed(uid) or actor.get('airborne') or actor.get('vehicle_config')
-                    or not self.bots.vitals[uid].current or self.offscreen_engaged(uid)):
+                    or not self.bots.vitals[uid].current
+                    or self.mode=='combat' and self.squads and self.squads.follows_player(uid)):
+                continue
+            outside=self.outside_circle(actor['position'],zone)
+            if not outside and self.offscreen_engaged(uid):
                 continue
             brain=self.brains.get(uid)
-            if (self.mode=='combat' and self.squads and brain is not None
+            if ((not outside or self.bots.same_team(uid,self.game.actor_uid))
+                    and self.mode=='combat' and self.squads and brain is not None
                     and brain.phase in ('rescue_squad','reviving') and self.squads.rescue_target(uid) is not None):
                 continue
-            target=self.zone_destination(actor,now)
+            target=self.zone_goal(actor['position'],zone)
             if target is None:
                 if actor.pop('zone_running',False):actor['origin']=actor['position']
                 continue
@@ -1176,7 +1224,9 @@ class BotAI:
         self.previous_tick=now
         self.navigation_available=True
         g=self.game
-        replies=self.squads.tick(now) if self.squads else []
+        replies=self.driving.sync_passengers(now,self.mode=='combat') if self.driving else []
+        if self.squads:
+            replies.extend(self.squads.tick(now))
         self.smoke_clouds=[cloud for cloud in self.smoke_clouds if now<cloud[1]]
         for target, smoke in tuple(self.rescue_smokes.items()):
             if now >= smoke.expires_at:
@@ -1217,10 +1267,16 @@ class BotAI:
         if self.driving is not None and self.driving.trips:
             for uid,trip in self.driving.trips.items():
                 actor=self.bots.actors.get(uid)
-                if not trip.zone_run or actor is None:continue
+                if actor is None:continue
+                if self.outside_circle(actor['position'],zone) and not (
+                        self.squads and self.squads.follows_player(uid)):
+                    trip.zone_run=True
+                if not trip.zone_run:continue
                 target=self.zone_goal(actor['position'],zone)
                 if target is not None:trip.retarget(target,now)
             def should_dismount(uid,point):
+                if self.outside_circle(point,zone) and not (self.squads and self.squads.follows_player(uid)):
+                    return None
                 if self.squads is not None and self.squads.rescue_target(uid) is not None:
                     return 'rescue'
                 if self.enemy_in_sight(uid,point,now,active and self.is_detailed(uid),
@@ -1233,7 +1289,7 @@ class BotAI:
             replies.extend(self.driving.tick(now,self.motion_tick(now),self.mode=='combat',should_dismount))
             self.events.extend(self.driving.events)
         if not settling and self.mode=='combat':
-            replies.extend(self.offscreen_fights(now))
+            replies.extend(self.offscreen_fights(now,zone,active))
             replies.extend(self.offscreen_squads(now))
         if not settling and self.mode!='target':replies.extend(self.offscreen_zone(now))
         if self.detailed is not None:
@@ -1277,9 +1333,11 @@ class BotAI:
                 brain.phase='downed' if self.bots.vitals[uid].downed else 'dead'
                 continue
             point=actor['position']
-            zone_destination=self.zone_goal(point,zone) if self.mode!='target' else None
+            follows_player=self.mode=='combat' and self.squads and self.squads.follows_player(uid)
+            zone_destination=self.zone_goal(point,zone) if self.mode!='target' and not follows_player else None
+            must_run=zone_destination is not None and self.outside_circle(point,zone)
             ready=(self.mode=='combat' and now-brain.created>=self.WARMUP
-                   and not self.in_water(point))
+                   and not must_run and not self.in_water(point))
             feet,distance,visible=(self.observe(brain,point,now,active,can_fight_rivals)
                                    if ready and (active or can_fight_rivals) else (None,math.inf,False))
             if ready and not visible:
@@ -1288,7 +1346,9 @@ class BotAI:
                     brain.last_known=None
                 self.investigate_shot(brain,point,now)
             investigating=ready and brain.contact_phase=='investigate' and brain.last_known is not None
-            rescue=self.rescue_teammate(brain,now,dt,threatened=visible and distance<=self.DETECT_DISTANCE)
+            rescue=(self.rescue_teammate(brain,now,dt,threatened=visible and distance<=self.DETECT_DISTANCE)
+                    if not must_run or self.bots.same_team(uid,g.actor_uid)
+                    or self.squads and uid in self.squads.rescues else None)
             if rescue is not None:
                 replies.extend(rescue)
                 continue
@@ -1311,6 +1371,12 @@ class BotAI:
                 self.events.append(dict(action='reloaded',uid=uid,magazine=brain.magazine,reserve=brain.reserve))
                 brain.phase='search'
                 replies.extend(self.stop_walking(uid))
+            if follows_player:
+                following=self.follow_squad(brain,now,dt)
+                if following is not None:
+                    actor.pop('zone_running',None)
+                    replies.extend(following)
+                    continue
             if zone_destination is not None and not (visible or investigating):
                 brain.heal_at=0
                 brain.cover=None
@@ -1384,6 +1450,11 @@ class BotAI:
                 continue
             if not visible:
                 brain.target=None
+                if follows_player:
+                    brain.last_known=None
+                    brain.phase='follow_squad'
+                    replies.extend(self.stop_walking(uid))
+                    continue
                 if now-brain.contact_at>self.MEMORY_SECONDS:
                     brain.last_known=None
                 contact=self.squads.contact(uid,now) if self.squads else None
@@ -1408,11 +1479,14 @@ class BotAI:
             is_player = brain.opponent == g.actor_uid
             fire_distance = self.FIRE_DISTANCE if is_player else self.RIVAL_DISTANCE
             if distance>fire_distance:
+                if follows_player:
+                    replies.extend(self.stop_walking(uid))
+                    continue
                 brain.phase='chase'
                 brain.target=None
                 replies.extend(self.walk_towards(uid,brain.last_known,dt,speed=self.RUN_SPEED))
                 continue
-            if (self.bots.streamed and brain.phase=='cooldown' and now<brain.deadline
+            if (not follows_player and self.bots.streamed and brain.phase=='cooldown' and now<brain.deadline
                     and brain.firing is None and distance>900):
                 angle=math.atan2(feet[1]-point[1],feet[0]-point[0])
                 angle+=math.pi/2 if uid%2 else -math.pi/2

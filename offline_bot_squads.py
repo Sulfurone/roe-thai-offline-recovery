@@ -207,13 +207,19 @@ class BotSquads:
             replies.extend(self.rescue_finished(rescuer,target))
         return replies
 
+    def follows_player(self, uid):
+        game = self.game
+        return (uid != game.actor_uid and self.same_team(uid,game.actor_uid)
+                and game.actor_ready and self.standing(game.actor_uid)
+                and game.deployment_phase in ('ground','landed')
+                and (not game.seated or getattr(game,'map_vehicle_config',0) in LAND_VEHICLES))
+
     def follow_destination(self, uid, now):
-        leader = self.leader(uid)
+        leader = self.game.actor_uid if self.follows_player(uid) else self.leader(uid)
         if leader is None or leader == uid:
             return None
         if leader == self.game.actor_uid:
-            if (not self.game.actor_ready or self.game.seated
-                    or not self.game.has_fresh_self_position(now)):
+            if not self.follows_player(uid):
                 return None
         elif leader not in self.bots.actors or self.bots.actors[leader].get('airborne'):
             return None

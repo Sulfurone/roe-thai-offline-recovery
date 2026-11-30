@@ -15,6 +15,8 @@ CAR_LOOKAHEAD = 850
 CAR_CRAWL_LOOKAHEAD = 325
 CAR_BLOCKED_WAIT = 1.5
 CAR_STALLED_WAIT = 7.
+PICKUP_SECONDS = 20.
+BOARD_MAX_SPEED = 250  # cm/s
 
 
 def remote_car_motion(uid, tick, position, velocity, heading):
@@ -58,6 +60,69 @@ class BotDriving:
         self.trips = {}
         self.retry_at = {}
         self.events = []
+        self.passengers = {}
+        self.pickup = None
+
+    def summon_passengers(self, car, now):
+        self.pickup = car.vehicle_uid, now + PICKUP_SECONDS
+
+    def player_aboard(self, car):
+        return car is not None and self.control.active_vehicle==car.vehicle_uid and car.seated
+
+    def occupied_seats(self, car):
+        return {seat for vehicle,seat in self.passengers.values() if vehicle==car.vehicle_uid}
+
+    def passenger_seat(self, car):
+        occupied=self.occupied_seats(car)
+        return next((seat for seat in range(2,LAND_VEHICLES[car.vehicle_config].seats+1)
+                     if seat!=car.seat and seat not in occupied), None)
+
+    def pickup_vehicle(self, uid, now):
+        if self.pickup is None or self.pickup[1]<now or uid in self.passengers:
+            return None
+        car=self.control.vehicles.get(self.pickup[0])
+        return car if self.player_aboard(car) and self.passenger_seat(car) is not None else None
+
+    def board_passenger(self, uid, car):
+        actor=self.bots.actors[uid]
+        point=actor['position']
+        seat=self.passenger_seat(car)
+        if (seat is None or not self.bots.visible(uid)
+                or self.control.active_vehicle_speed>BOARD_MAX_SPEED
+                or math.dist(point,car.vehicle_position)>LAND_VEHICLES[car.vehicle_config].geton_distance
+                or not self.visibility.clear((*point[:2],point[2]+90),
+                                             (*car.vehicle_position[:2],car.vehicle_position[2]+90))):
+            return []
+        self.passengers[uid]=(car.vehicle_uid,seat)
+        actor['vehicle_config']=car.vehicle_config
+        actor['position']=car.vehicle_position
+        for field in ('ground_wire_position','motion_end','walking'):
+            actor.pop(field,None)
+        return [car.board_notice(uid,seat)]
+
+    def sync_passengers(self, now, enabled=True):
+        if self.pickup is not None:
+            vehicle,until=self.pickup
+            if not enabled or now>until or not self.player_aboard(self.control.vehicles.get(vehicle)):
+                self.pickup=None
+        replies=[]
+        for uid,(vehicle,seat) in tuple(self.passengers.items()):
+            car=self.control.vehicles.get(vehicle)
+            actor=self.bots.actors.get(uid)
+            if enabled and actor is not None and self.bots.vitals[uid].current and self.player_aboard(car):
+                actor['position']=car.vehicle_position
+                continue
+            del self.passengers[uid]
+            if actor is None:
+                continue
+            position=actor['position']
+            if car is not None:
+                angle=(self.control.entry_side or 0) + (seat-1)*math.pi/2
+                position=self.control.find_exit(car,angle=angle) or car.vehicle_position
+                replies.append(car.leave_notice(uid,seat,position))
+            actor.pop('vehicle_config',None)
+            actor['position']=actor['origin']=position
+        return replies
 
     def approach(self, uid, destination, now, *, reach=2400):
         point = self.bots.actors[uid]['position']

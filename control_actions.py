@@ -42,6 +42,7 @@ def vehicle_spawn(template, uid, position, config=101):
 class ControlSession:
     EXIT_RETRY_WINDOW = 2.0
     EXIT_RETRY_INTERVAL = .15
+    VEHICLE_HORN = 0x20
 
     def __init__(self, gameplay=None, vehicle_template=None,client_boarding=False,exit_visibility=None,*,clock_enabled=False,initial_hour=None):
         self.gameplay = gameplay
@@ -55,6 +56,8 @@ class ControlSession:
         self.zones=None
         self.supplies=None
         self.active_vehicle = None
+        self.active_vehicle_speed = 0.
+        self.horn_down = False
         self.client_boarding=client_boarding
         self.last_board_event=None
         self.exit_visibility=exit_visibility
@@ -337,6 +340,13 @@ class ControlSession:
             return []
         car.player_position = game.player_position
         was_driving = self.active_vehicle==car.vehicle_uid and car.seated and car.seat==1
+        driving=self.bot_ai.driving if self.bot_ai is not None else None
+        if (message==0x6547 and driving is not None and car.seated
+                and car.valid_length(body,4)):
+            destination=struct.unpack_from('>I',body)[0]
+            if destination in driving.occupied_seats(car):
+                return [(0x6548,struct.pack('>QQIII',car.vehicle_uid,game.actor_uid,
+                                          car.seat,destination,1))]
         if message==0x6541 and self.client_boarding and len(body) in (12,20):
             seat=struct.unpack_from('>I',body,8)[0] or 1
             ready=(game.actor_ready and game.deployment_phase in ('ground','landed')
@@ -359,11 +369,23 @@ class ControlSession:
                                       clear_ground=position is not None,retry=False)
         else:
             replies = car.handle(message, body)
+        if message==0x6572 and was_driving and replies and car.valid_length(body,14):
+            # Captured Thai horn presses toggle bit 0x20 in the native input byte.
+            honked=bool(body[13]&self.VEHICLE_HORN)
+            if (honked and not self.horn_down and driving is not None
+                    and self.bot_ai.mode=='combat' and self.bot_ai.squads is not None
+                    and game.vitals.current):
+                driving.summon_passengers(car,time.monotonic())
+            self.horn_down=honked
         if car.seated:
             if message==0x6541:
                 self.recent_exit=None
+                self.horn_down=False
+                self.active_vehicle_speed=0.
                 dx,dy=(a-b for a,b in zip(game.player_position[:2],car.vehicle_position[:2]))
                 self.entry_side=math.atan2(dy,dx) if 100<=math.hypot(dx,dy)<=500 else None
+            elif message==0x6547 and car.seat!=1:
+                self.horn_down=False
             game.pickup_drop_anchor=None
             self.active_vehicle = car.vehicle_uid
             game.seated, game.seat = True, car.seat
@@ -372,16 +394,22 @@ class ControlSession:
             game.player_position = car.vehicle_position
         elif self.active_vehicle == car.vehicle_uid:
             self.active_vehicle = None
+            self.active_vehicle_speed=0.
+            self.horn_down=False
             game.seated, game.seat = False, 0
             game.player_position = car.player_position
             game.self_position,game.self_position_at=None,None
-        if self.vehicle_impacts is not None:
-            if message==0x6549 and was_driving and len(body) in (61,69):
-                position=struct.unpack_from('>3i',body,13)
-                velocity=struct.unpack_from('>3f',body,26)
-                if position==car.vehicle_position:
+            if driving is not None:
+                replies.extend(driving.sync_passengers(time.monotonic()))
+        if message==0x6549 and was_driving and car.valid_length(body,61):
+            position=struct.unpack_from('>3i',body,13)
+            velocity=struct.unpack_from('>3f',body,26)
+            if position==car.vehicle_position and all(math.isfinite(v) for v in velocity):
+                self.active_vehicle_speed=math.hypot(*velocity)
+                if self.vehicle_impacts is not None:
                     replies.extend(self.vehicle_impacts.move(car.vehicle_uid,car.vehicle_config,position,
                                                               velocity,time.monotonic()))
+        if self.vehicle_impacts is not None:
             if message in (0x6541,0x6543,0x6547) and (not was_driving or not car.seated or car.seat!=1):
                 self.vehicle_impacts.reset()
         return replies

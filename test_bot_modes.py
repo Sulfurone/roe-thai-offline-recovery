@@ -78,7 +78,7 @@ class BotModeTests(unittest.TestCase):
         from test_bot_squads import setup as squad_setup
         game,bots,_,ai,_=squad_setup(63)
         bots.keep_loaded=True
-        near=bots.FIRST_UID
+        near=bots.FIRST_UID+3
         far=near+9
         for uid,actor in bots.actors.items():
             x=120000 if uid==near else 185000
@@ -224,13 +224,13 @@ class BotModeTests(unittest.TestCase):
         self.assertIn(uid,ai.detailed)
         self.assertEqual(ai.brains[uid].opponent,game.actor_uid)
 
-    def test_enemy_contact_interrupts_circle_migration_on_both_simulation_paths(self):
+    def test_outside_enemy_keeps_running_until_inside_on_both_simulation_paths(self):
         from test_bot_squads import setup as squad_setup
         for detailed in (True,False):
             with self.subTest(detailed=detailed):
                 game,bots,_,ai,_=squad_setup()
-                shooter=bots.FIRST_UID
-                rival=shooter+3
+                shooter=bots.FIRST_UID+3
+                rival=bots.FIRST_UID
                 start=(120000,121000,6505)
                 game.seated=True
                 for uid,actor in bots.actors.items():
@@ -248,20 +248,23 @@ class BotModeTests(unittest.TestCase):
                 self.assertGreater(before[0],start[0])
                 # Revisit the hidden shooter first for each simulated perception sample.
                 bots.actors[rival]['position']=(before[0]+600,before[1],before[2])
-                ai.offscreen_cursor=0
+                ai.offscreen_cursor=list(bots.actors).index(shooter)
                 ai.tick(100.5)
-                ai.offscreen_cursor=0
+                ai.offscreen_cursor=list(bots.actors).index(shooter)
                 ai.tick(100.75)
-                self.assertEqual(actor['position'],before)
-                self.assertFalse(actor.get('zone_running'))
-                self.assertEqual(ai.brains[shooter].opponent,rival)
-                self.assertTrue(any(uid==shooter for _,uid,_ in ai.shots))
-                with patch.object(ai.visibility,'sight_clear',return_value=False):
-                    ai.shots.clear()
-                    ai.offscreen_cursor=0
-                    ai.tick(101)
                 self.assertTrue(actor['zone_running'])
                 self.assertGreater(actor['position'][0],before[0])
+                self.assertIsNone(ai.brains[shooter].opponent)
+                self.assertFalse(any(uid==shooter for _,uid,_ in ai.shots))
+                x,y,_=actor['position']
+                bots.zones=SimpleNamespace(migration_target=lambda *_:
+                                           SimpleNamespace(x=x,y=y,radius=4000))
+                for now in (101,101.25):
+                    ai.offscreen_cursor=list(bots.actors).index(shooter)
+                    ai.tick(now)
+                self.assertEqual(ai.brains[shooter].opponent,rival)
+                self.assertFalse(actor.get('zone_running'))
+                self.assertTrue(any(uid==shooter for _,uid,_ in ai.shots))
 
     def test_active_bot_prioritizes_the_circle_over_an_empty_gun_and_stale_player_position(self):
         game,bots,ai,uid=setup()
@@ -446,11 +449,12 @@ class BotModeTests(unittest.TestCase):
             else:
                 self.assertIsNone(brain.last_known)
 
-    def test_only_enemy_bot_gunfire_draws_a_bot_away_from_circle_migration(self):
+    def test_enemy_ignores_gunfire_outside_and_prioritizes_player_gunfire_inside(self):
         from test_bot_squads import setup as squad_setup
         game,bots,squads,ai,_=squad_setup()
-        uid,ally=squads.members(game.actor_uid)[1:3]
-        enemy=bots.FIRST_UID+3
+        uid=bots.FIRST_UID+3
+        ally=uid+1
+        enemy=bots.FIRST_UID
         point=bots.actors[uid]['position']
         noise=(point[0],point[1]+2400,point[2]+150)
         bots.zones=SimpleNamespace(migration_target=lambda *_:
@@ -462,6 +466,15 @@ class BotModeTests(unittest.TestCase):
             ai.hear_shot(point,100.1,shooter=ally)
             ai.hear_shot(point,100.15,shooter=uid)
             ai.tick(100.25)
+            self.assertGreater(bots.actors[uid]['position'][0],point[0])
+            self.assertTrue(bots.actors[uid].get('zone_running'))
+            self.assertIsNone(ai.brains[uid].last_known)
+            x,y,_=bots.actors[uid]['position']
+            bots.zones=SimpleNamespace(migration_target=lambda *_:
+                                       SimpleNamespace(x=x,y=y,radius=5000))
+            ai.hear_shot(noise,100.3)
+            ai.hear_shot((x+2500,y,point[2]+150),100.35,shooter=enemy)
+            ai.tick(100.5)
         self.assertEqual(ai.brains[uid].last_known,noise)
         self.assertEqual(ai.brains[uid].phase,'investigate')
         self.assertFalse(bots.actors[uid].get('zone_running'))

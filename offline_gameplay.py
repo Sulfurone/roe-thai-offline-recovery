@@ -28,6 +28,9 @@ JEEP_UID = 0x200101
 JEEP_CONFIG = 101
 TYPED_ACTOR_UID = 0x0001000000000100
 TYPED_VEHICLE_UID = 0x0005000000200101
+QUICK_PING_REQUEST = 0x0d7a
+QUICK_PING_RAY = struct.Struct('>3iB3iB3iB')
+QUICK_PING_NOTICE = 0x0d7b
 # Original EuVehicleTable rows, decoded with the 0x74FEF0 reflection schema.
 # id: (initial HP, initial oil, get-on distance in cm). Oil is zero in this
 # Thai table, including max oil; do not invent a modern fuel mechanic.
@@ -603,9 +606,28 @@ class OfflineGameplay:
         return (self.self_position is not None and self.self_position_at is not None
                 and 0<=now-self.self_position_at<=1)
 
+    def quick_ping(self,body):
+        if not self.actor_ready or not self.vitals.current or not self.valid_length(body,QUICK_PING_RAY.size):
+            return []
+        # Thai 0x0D7A sends the aim ray's origin, bounded projection and
+        # client collision point. The third point starts as the unbounded
+        # projection and is replaced when the native ray hits a surface.
+        ray=QUICK_PING_RAY.unpack_from(body)
+        origin,projection,hit=ray[:3],ray[4:7],ray[8:11]
+        if math.dist(origin,self.player_position)>5000:
+            return []
+        for point in (hit,projection):
+            x,y,z=point
+            if (point!=(0,0,0) and 0<=x<=409600 and 0<=y<=409600 and abs(z)<200000
+                    and math.dist(origin,point)<=100100):
+                return [(QUICK_PING_NOTICE,struct.pack('>Q3iBB',self.actor_uid,*point,0,0))]
+        return []
+
     def _handle(self, message, body, *, parcel_pickup=False):
         self.last_drop_event=None
         self.last_medicine_cancel=False
+        if message==QUICK_PING_REQUEST:
+            return self.quick_ping(body)
         if message==0x3e80 and body[:1]==b'\3':
             self.pending_reload=None
         if self.vitals_enabled and not self.vitals.current:

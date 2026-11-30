@@ -101,10 +101,11 @@ class SquadTests(unittest.TestCase):
         control = population.control
         control.vehicle_template = jeep_template()
         control.exit_visibility = ai.visibility
-        uid = bots.FIRST_UID
+        uid = bots.FIRST_UID+3
         for other in tuple(bots.active - {uid}):
             bots.active.remove(other)
             bots.actors[other]['position'] = (100000, 100000, 6505)
+        bots.actors[uid]['position'] = (120000, 121000, 6505)
         position = (120050, 121050, 6505)
         control.spawn_vehicle(position)
         car_uid, car = next(iter(control.vehicles.items()))
@@ -292,7 +293,7 @@ class SquadTests(unittest.TestCase):
         self.assertEqual(len(squads.members(game.actor_uid)),2)
         self.assertEqual(len(set(squads.teams.values())),32)
 
-    def test_following_does_not_pull_an_arrived_ally_back_outside_the_next_circle(self):
+    def test_allies_follow_player_outside_the_next_circle(self):
         from types import SimpleNamespace
         game,bots,_,ai,_=setup()
         uid=bots.FIRST_UID
@@ -302,9 +303,54 @@ class SquadTests(unittest.TestCase):
         game.player_position=(125000,121000,6505)
         game.accept_self_position(game.player_position,100)
         before=bots.actors[uid]['position']
-        ai.follow_squad(ai.brains[uid],100,.5)
-        self.assertEqual(bots.actors[uid]['position'],before)
-        self.assertEqual(ai.brains[uid].phase,'zone_hold')
+        ai.tick(100.5)
+        self.assertGreater(bots.actors[uid]['position'][0],before[0])
+        self.assertEqual(ai.brains[uid].phase,'follow_squad')
+        self.assertFalse(bots.actors[uid].get('zone_running'))
+
+    def test_horn_recruits_only_allies_to_free_passenger_seats(self):
+        for config,expected_seats in ((101,[2,3,4]),(102,[2])):
+            with self.subTest(config=config):
+                game,bots,squads,ai,population=setup()
+                control=population.control
+                control.bot_ai=ai
+                control.vehicle_template=jeep_template()
+                control.exit_visibility=ai.visibility
+                control.spawn_vehicle(game.player_position,config)
+                car=next(iter(control.vehicles.values()))
+                allies=squads.members(game.actor_uid)[1:]
+                for index,uid in enumerate(allies):
+                    bots.actors[uid]['position']=(120000+index*25,120300,6505)
+                enemy=allies[-1]+1
+                bots.actors[enemy]['position']=(120000,120300,6505)
+
+                control.handle(0x6541,struct.pack('>QI',car.vehicle_uid,1))
+                self.assertTrue(game.seated)
+                controls=struct.pack('>IBQB',1,0,car.vehicle_uid,1)
+                control.handle(0x6572,controls)
+                self.assertEqual(ai.driving.passengers,{})
+                self.assertIsNone(ai.driving.pickup)
+                horn=controls[:-1]+b'\x21'
+                with patch('control_actions.time.monotonic',return_value=100):
+                    self.assertEqual(control.handle(0x6572,horn),[(0x6573,horn)])
+                control.active_vehicle_speed=1200
+                self.assertFalse(any(mid==0x6542 for mid,_ in ai.tick(100)))
+                self.assertEqual(ai.driving.passengers,{})
+                control.active_vehicle_speed=0
+                boards=[struct.unpack_from('>QII',body,16) for mid,body in ai.tick(100.25) if mid==0x6542]
+                self.assertEqual(boards,list(zip(allies,expected_seats,[0]*len(expected_seats))))
+                self.assertEqual(set(ai.driving.passengers),set(allies[:len(expected_seats)]))
+                self.assertEqual(struct.unpack_from('>I',control.handle(0x6547,struct.pack('>I',2))[0][1],24)[0],1)
+                self.assertEqual(game.seat,1)
+                car.vehicle_position=(120900,120000,6505)
+                ai.tick(100.5)
+                for uid in ai.driving.passengers:
+                    self.assertEqual(bots.actors[uid]['position'],car.vehicle_position)
+                exits=control.handle(0x6543,b'\0')
+                self.assertEqual(sum(mid==0x6544 for mid,_ in exits),1+len(expected_seats))
+                self.assertEqual(ai.driving.passengers,{})
+                self.assertIsNone(ai.driving.pickup)
+                self.assertTrue(all('vehicle_config' not in bots.actors[uid] for uid in allies))
 
     def test_full_match_is_one_human_three_allies_and_fifteen_enemy_squads(self):
         game,bots,squads,_,_=setup(63)

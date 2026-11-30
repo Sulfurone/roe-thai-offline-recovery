@@ -4,6 +4,19 @@ from offline_gameplay import OfflineGameplay, ACTOR_UID, JEEP_UID, TYPED_ACTOR_U
 
 
 class GameplayStateTests(unittest.TestCase):
+    def test_native_quick_ping_uses_the_collision_point_and_accepts_transport_padding(self):
+        game=OfflineGameplay()
+        game.actor_ready=True
+        game.player_position=(273334,167270,10176)
+        ray=struct.pack('>3iB3iB3iB',274368,167060,10639,0,184703,185323,-29444,0,
+                        273334,167270,10176,0)
+        notice=struct.pack('>Q3iBB',game.actor_uid,273334,167270,10176,0,0)
+        self.assertEqual(game.handle(0x0d7a,ray),[(0x0d7b,notice)])
+        self.assertEqual(game.handle(0x0d7a,ray+bytes(8)),[(0x0d7b,notice)])
+        self.assertEqual(game.handle(0x0d7a,ray[:-1]),[])
+        game.player_position=(120000,120000,6505)
+        self.assertEqual(game.handle(0x0d7a,ray),[])
+
     def test_empty_start_requires_a_ground_weapon_before_firing(self):
         from offline_inventory import Item
         from test_ground_loot import request
