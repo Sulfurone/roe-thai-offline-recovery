@@ -72,7 +72,8 @@ def bot_loadouts(bots,seed):
         supplies.update((template,rng.randint(1,2)) for template in throwables)
         for template in rng.sample(medicine,2):
             supplies[template]=rng.randint(3,8) if template==70001 else rng.randint(1,2)
-        supplies.update((rng.choices(group,weights=(5,3,1))[0],1) for group in gear)
+        # Keep the level-one to level-two ratio and reduce level-three odds.
+        supplies.update((rng.choices(group,weights=(20,12,1))[0],1) for group in gear)
         loadouts[bots.FIRST_UID+index]=BotLoadout(primary,secondary,tuple(supplies.items()))
     return loadouts
 

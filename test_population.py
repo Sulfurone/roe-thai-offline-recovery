@@ -7,10 +7,10 @@ from unittest.mock import patch
 
 from control_actions import ControlSession
 from offline_gameplay import OfflineGameplay
-from offline_population import WorldPopulation
+from offline_population import PILE_EXTRA_TEMPLATES, WorldPopulation, choose_extra
 from offline_bots import BotRoster, POSITION_MARKER
 from offline_ground_survey import GroundSurvey
-from offline_items import EXTRA_ITEMS
+from offline_items import EXTRA_ITEMS, LEVEL_THREE_GEAR
 from offline_weapons import ADVANCED_WEAPONS, WEAPONS, choose_ground_weapon
 from test_control_panel import ready_game, jeep_template
 
@@ -21,6 +21,18 @@ class Surface:
 
 
 class PopulationTests(unittest.TestCase):
+    def test_level_three_gear_is_rarer_in_grouped_and_mixed_loot(self):
+        rng = random.Random(41)
+        mixed = Counter(choose_extra(rng, PILE_EXTRA_TEMPLATES) for _ in range(6000))
+        for template in sorted(LEVEL_THREE_GEAR):
+            group = tuple(key for key, spec in EXTRA_ITEMS.items()
+                          if spec.slot == EXTRA_ITEMS[template].slot)
+            grouped = Counter(choose_extra(rng, group) for _ in range(1500))
+            for rolls in (mixed, grouped):
+                self.assertGreater(rolls[template], 0)
+                for lower_level in set(group) - {template}:
+                    self.assertLess(2 * rolls[template], rolls[lower_level])
+
     def test_ground_weapon_rolls_exclude_airdrop_guns_and_make_advanced_guns_rarer(self):
         rng = random.Random(11)
         rolls = Counter(choose_ground_weapon(rng) for _ in range(6000))

@@ -12,7 +12,7 @@ from offline_bot_descent import BotInsertion
 from offline_inventory import Item
 from offline_weapons import WEAPONS, choose_ground_weapon
 from offline_motion import actor_motion
-from offline_items import SPAWNABLE_EXTRA_ITEMS as EXTRA_ITEMS
+from offline_items import LEVEL_THREE_GEAR, SPAWNABLE_EXTRA_ITEMS as EXTRA_ITEMS
 from offline_vehicles import SPAWNABLE_LAND_VEHICLES as LAND_VEHICLES
 import struct
 
@@ -22,6 +22,13 @@ OPTIC_TEMPLATES = tuple(template for template, spec in EXTRA_ITEMS.items()
 OTHER_ATTACHMENT_TEMPLATES = tuple(template for template, spec in EXTRA_ITEMS.items()
                                    if spec.kind == 4 and spec.part_index != 2)
 PILE_EXTRA_TEMPLATES = (*sorted(EXTRA_ITEMS), *OPTIC_TEMPLATES, *OTHER_ATTACHMENT_TEMPLATES)
+
+
+def choose_extra(rng, templates):
+    if LEVEL_THREE_GEAR.isdisjoint(templates):
+        return rng.choice(templates)
+    weights = [1 if template in LEVEL_THREE_GEAR else 4 for template in templates]
+    return rng.choices(templates, weights=weights)[0]
 
 
 class WorldPopulation:
@@ -190,7 +197,8 @@ class WorldPopulation:
                 gun,ammo=self.weapon_pair(game,rng,spot)
                 stacks=[gun,ammo]
                 if self.extra_items:
-                    template=rng.choice(PILE_EXTRA_TEMPLATES);spec=EXTRA_ITEMS[template]
+                    template=choose_extra(rng, PILE_EXTRA_TEMPLATES)
+                    spec=EXTRA_ITEMS[template]
                     extra=world.add(Item(spec.kind,template,game.inventory.next_uid,1),
                                     (spot[0],spot[1]+45,spot[2]))
                     game.inventory.next_uid+=1;stacks.append(extra)
@@ -267,7 +275,7 @@ class WorldPopulation:
         gun, ammo = self.weapon_pair(game,rng,spot)
         if not self.extra_items:
             return gun, ammo
-        template = rng.choice(PILE_EXTRA_TEMPLATES)
+        template = choose_extra(rng, PILE_EXTRA_TEMPLATES)
         spec = EXTRA_ITEMS[template]
         extra = game.ground_loot.add(Item(spec.kind,template,game.inventory.next_uid,1),
                                     (spot[0],spot[1]+45,spot[2]))
@@ -472,7 +480,7 @@ class WorldPopulation:
                         spot=(anchor[0]+round(radius*math.cos(angle)),
                               anchor[1]+round(radius*math.sin(angle)),anchor[2])
                         extra_number+=1
-                        template=rng.choice(choices)
+                        template=choose_extra(rng, choices)
                         spec=EXTRA_ITEMS[template]
                         quantity=rng.randint(2,5) if spec.kind==7 else 1
                         item=world.add(Item(spec.kind,template,game.inventory.next_uid,quantity),spot)

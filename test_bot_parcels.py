@@ -1,11 +1,12 @@
+from collections import Counter
 import struct
 import unittest
 from types import SimpleNamespace
 
-from offline_bot_ai import BotAI
+from offline_bot_ai import BotAI, bot_loadouts
 from offline_bot_parcels import BotParcels
 from offline_bots import BotRoster,POSITION_MARKER
-from offline_items import SPAWNABLE_EXTRA_ITEMS
+from offline_items import LEVEL_THREE_GEAR, SPAWNABLE_EXTRA_ITEMS
 from offline_inventory import Item
 from offline_vitals import Vitals
 from offline_weapons import WEAPONS,is_weapon
@@ -26,6 +27,15 @@ def setup_parcels(count=1,seed=1):
 
 
 class ParcelTests(unittest.TestCase):
+    def test_level_three_gear_is_rare_in_bot_starting_equipment(self):
+        bots = SimpleNamespace(count=63, streamed=True, FIRST_UID=BotRoster.FIRST_UID)
+        appearances = Counter(template for seed in range(32)
+                              for loadout in bot_loadouts(bots, seed).values()
+                              for template, _ in loadout.supplies if template in LEVEL_THREE_GEAR)
+        for template in LEVEL_THREE_GEAR:
+            self.assertGreater(appearances[template], 0)
+            self.assertLess(appearances[template], bots.count * 32 * .05)
+
     def test_open_take_and_repeat_preserves_all_item_categories_and_selects_first_gun(self):
         game,bots,ai,parcels=setup_parcels()
         uid=bots.FIRST_UID

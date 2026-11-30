@@ -57,6 +57,7 @@ EXTRA_ITEMS={
 THROWABLE_CONFIG_IDS=frozenset((50001,50002))
 SPAWNABLE_EXTRA_ITEMS={i:s for i,s in EXTRA_ITEMS.items()
                        if s.kind!=5 or i in THROWABLE_CONFIG_IDS}
+LEVEL_THREE_GEAR = frozenset((200103, 201003, 200903))
 
 
 def is_extra(item):
