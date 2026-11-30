@@ -206,6 +206,7 @@ class BotModeTests(unittest.TestCase):
 
     def test_safe_zone_bot_pursues_from_400m_and_fires_only_at_normal_range(self):
         game,bots,ai,uid=setup()
+        ai.zone_pursuit=True
         bots.streamed=bots.keep_loaded=True
         bots.active.add(uid)
         actor=bots.actors[uid]
@@ -535,7 +536,7 @@ class BotModeTests(unittest.TestCase):
             client=MailboxClient(mailbox.directory)
             hub.update(**control.snapshot())
             mailbox.publish(hub.snapshot())
-            self.assertEqual(client.state()['bot_zone_pursuit'],'1')
+            self.assertEqual(client.state()['bot_zone_pursuit'],'0')
             self.assertEqual(client.state()['bot_rival_damage'],'90')
             for action in (dict(action='bot_settings',damage=0,rival_damage=0,accuracy=100,zone_pursuit=0),
                            dict(action='bot_settings',damage=200,rival_damage=200,accuracy=100),
@@ -581,8 +582,8 @@ class BotModeTests(unittest.TestCase):
             ai.aim_at((100,100,100),(200,100,100))
         choose.assert_called_once_with(-.3,.3)
         for command in (dict(action='bot_settings',damage=-1,accuracy=100),
-                        dict(action='bot_settings',damage=201,accuracy=50),
-                        dict(action='bot_settings',damage=40,rival_damage=201,accuracy=50),
+                        dict(action='bot_settings',damage=1001,accuracy=50),
+                        dict(action='bot_settings',damage=40,rival_damage=1001,accuracy=50),
                         dict(action='bot_settings',damage=40,rival_damage=-1,accuracy=50),
                         dict(action='bot_settings',damage=40,accuracy=101),
                         dict(action='bot_settings',damage=40,accuracy=50,zone_pursuit=2),dict(action='time',hour=24)):

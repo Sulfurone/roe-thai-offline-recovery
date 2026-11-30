@@ -186,6 +186,14 @@ class NativeLobby:
         struct.pack_into('>I', body, 24, int(not self.auto_fill))
         return bytes(body)
 
+    def set_player_name(self, name):
+        if self.member_count != 1:
+            raise ValueError('Local characters require a one-member lobby template')
+        size = struct.unpack_from('>I', self.template, 40)[0]
+        updated = self.template[:40] + struct.pack('>I', len(name)) + name + self.template[44+size:]
+        validate_team(updated)
+        self.template = updated
+
     def load(self):
         state = json.loads(self.state_file.read_text(encoding='utf8'))
         if not isinstance(state, dict) or type(state.get('version')) is not int:

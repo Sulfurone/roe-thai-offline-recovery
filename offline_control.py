@@ -25,7 +25,7 @@ WEAPON_NAMES = dict(zip(sorted(WEAPONS), (
 AMMO_NAMES = {30001: '5.56 mm', 30002: '7.62 mm', 30003: '9 mm',
               30004: '12 号霰弹', 30005: '.45 ACP', 30006: '.50'}
 BOT_MODE_NAMES={0:'静止练习靶',1:'巡逻（不反击）',2:'对战（会反击）'}
-MAX_BOT_DAMAGE = 200
+MAX_BOT_DAMAGE = 1000
 MAX_BOT_ACCURACY = 100
 CONTROL_CAPABILITIES = {'weapon':'weapons_enabled','item':'weapons_enabled',
                         'vehicle':'vehicles_enabled','bots':'bots_enabled',

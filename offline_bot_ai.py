@@ -180,7 +180,7 @@ class BotAI:
         self.bullet_damage=self.DAMAGE
         self.rival_damage=self.RIVAL_DAMAGE
         self.accuracy=self.ACCURACY
-        self.zone_pursuit=True
+        self.zone_pursuit=False
         seed=getattr(population,'seed',1)
         self.rng=random.Random(seed)
         self.loadouts=bot_loadouts(bots,seed)

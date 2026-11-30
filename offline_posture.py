@@ -1,4 +1,4 @@
-"""Sparse crouch/prone/standing speed calibration for the original Thai client.
+"""Sparse crouch/prone/standing/downed speed calibration for the Thai client.
 
 Posture enum: stand=0, crouch=1, prone=2 (107EE40 registration).
 106FB20 uses rows 1/2 of 28FB4E0 for the latter two postures. These
@@ -19,6 +19,7 @@ import struct
 
 CROUCH_CM_PER_SECOND=280
 PRONE_CM_PER_SECOND=120
+DOWNED_CM_PER_SECOND=100
 
 # Standing components that resolve to the backward speed; stock seeds 120.
 STAND_ATTRIBUTES=(15,16)
@@ -27,7 +28,7 @@ STAND_CM_PER_SECOND=560
 STAND_FORWARD_SPEEDS={10:400,11:STAND_CM_PER_SECOND,12:720}
 
 # Crouch/prone rows and auxiliary limits that are slow by design.
-PRESERVED_SLOW_ATTRIBUTES=(22,23,28,29,33,38,53)
+PRESERVED_SLOW_ATTRIBUTES=(22,23,28,29,33,38)
 
 
 def posture_speed_delta():
@@ -36,6 +37,9 @@ def posture_speed_delta():
     values={**{i:CROUCH_CM_PER_SECOND for i in range(17,22)},
             **{i:PRONE_CM_PER_SECOND for i in range(24,28)},
             **{i:STAND_CM_PER_SECOND for i in STAND_ATTRIBUTES},
+            # The dying-state branch of 106FB20 reads these three attributes
+            # instead of the ordinary posture table.
+            **{i:DOWNED_CM_PER_SECOND for i in (51,52,53)},
             **STAND_FORWARD_SPEEDS}
     # Never silently exceed a value that is slow on purpose: if a future edit
     # overlaps a preserved attribute this raises instead of writing it wrong.

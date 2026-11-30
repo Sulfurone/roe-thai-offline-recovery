@@ -145,7 +145,7 @@ class MatchControls:
         rival_damage=self.number(bots,('人机互打伤害（每发）','Damage to bots per hit'),
                                  BotAI.RIVAL_DAMAGE,0,MAX_BOT_DAMAGE)
         accuracy=self.number(bots,('瞄准准度（0–100）','Aim accuracy (0–100)'),BotAI.ACCURACY,0,MAX_BOT_ACCURACY)
-        pursuit=tk.IntVar(bots,value=1)
+        pursuit=tk.IntVar(bots,value=0)
         self.row(bots,('进圈后追击（400 米）','Pursue in zone (400 m)'),ttk.Checkbutton(bots,variable=pursuit))
         self.action(bots,('应用人机设置','Apply bot settings'),'bot_settings',
                     lambda:dict(damage=int(damage.get()),rival_damage=int(rival_damage.get()),

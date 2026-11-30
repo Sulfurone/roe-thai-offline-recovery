@@ -18,7 +18,7 @@ from threading import Event, Thread
 import time
 import webbrowser
 from tpdu import FrameReader, FrameWriter, auth_info, decrypt, encrypt, frame
-from thai_profile import save_submission
+from thai_profile import LocalCharacter, empty_world, save_submission, world_record
 from offline_environment import (EnvironmentSchedule, MatchWeather, NATIVE_WEATHER_IDS,
                                  WeatherSchedule, environment_clock, environment_weather,
                                  synchronize_lobby_clock)
@@ -40,7 +40,7 @@ from offline_blast import BlastCombat
 from offline_visibility import StaticVisibility
 from offline_zone_schedule import ZonePlan,ZoneSchedule
 from offline_match_status import SurvivorStatus,actor_kill_count,room_kill_broadcast,survivor_count
-from offline_posture import posture_speed_delta,CROUCH_CM_PER_SECOND,PRONE_CM_PER_SECOND
+from offline_posture import posture_speed_delta,CROUCH_CM_PER_SECOND,PRONE_CM_PER_SECOND,DOWNED_CM_PER_SECOND
 from self_position import PositionInstallation,recover_previous
 from service_pacing import LandingTraffic, ServiceCadence
 from service_log import ServiceLog, CaptureFile
@@ -232,6 +232,8 @@ def main():
                         help='Send this captured compact 0x02EF frame unchanged (experimental)')
     parser.add_argument('--world-body-file', type=Path,
                         help='Send this exact 0x02EF body behind a compact >IHI header (experimental)')
+    parser.add_argument('--character-profile-file', type=Path,
+                        help='Show original character creation on first login and save its result locally')
     parser.add_argument('--enter-body-file', type=Path,
                         help='Send this exact 0x032B body after native ENTER_GAME (experimental)')
     parser.add_argument('--team-body-file', type=Path,
@@ -517,6 +519,19 @@ def main():
         world_body = args.world_body_file.read_bytes()
         if len(world_body) < 26:
             parser.error('world body file is too short for an application envelope')
+    character = None
+    character_tail = args.world_time_tail_bytes or 18
+    if args.character_profile_file is not None:
+        if not (args.native_lobby and world_body and args.compact_responses
+                and not (args.probe_create_response or args.create_sweep_dir)):
+            parser.error('--character-profile-file needs the native lobby, its roster template and compact replies')
+        try:
+            world_record(world_body, character_tail)
+            if struct.unpack_from('>I', team_body, 28)[0] != 1:
+                raise ValueError('Expected a one-member local team')
+            character = LocalCharacter.load(args.character_profile_file)
+        except (OSError, ValueError) as error:
+            parser.error(f'Cannot load local character (profile preserved): {error}')
     if args.world_wardrobe:
         if not (args.gameplay_prototype and args.gameplay_inventory and world_body):
             parser.error('--world-wardrobe requires a world body and gameplay inventory')
@@ -737,6 +752,9 @@ def main():
                            if args.native_lobby or args.world_wardrobe else None)
                 lobby = profile if args.native_lobby else None
                 wardrobe = profile.inventory if args.world_wardrobe else None
+                awaiting_character = False
+                if character is not None:
+                    lobby.set_player_name(character.name)
                 lobby_pushes = []
                 native_scene = lobby is not None and any(mid == 0x0dcf for mid, _ in push_specs)
                 lobby_load_notice = None
@@ -830,7 +848,8 @@ def main():
                         from offline_bot_squads import BotSquads
                         squads=BotSquads(gameplay,bots,auto_fill=auto_fill)
                         squads.external_recovery=True
-                        if native_result_name is not None:squads.player_name=native_result_name
+                        if character is not None:squads.player_name=character.name
+                        elif native_result_name is not None:squads.player_name=native_result_name
                         elif team_body is not None:
                             length=struct.unpack_from('>I',team_body,40)[0]
                             squads.player_name=team_body[44:44+length]
@@ -872,7 +891,7 @@ def main():
                             nonlocal player_kills
                             if weapon is None:return []
                             if killer == gameplay.actor_uid:
-                                killer_name = native_result_name.rstrip(b'\0')
+                                killer_name = (character.name if character is not None else native_result_name).rstrip(b'\0')
                             elif killer in bots.actors:
                                 killer_name = bots.name_for(killer).encode('ascii')
                             else:
@@ -931,9 +950,14 @@ def main():
 
                 def scene_push_body(message_id, path):
                     body = path.read_bytes()
-                    if message_id==0x0dcf and aircraft_origin is not None:
-                        body = aircraft_scene_at_origin(body,aircraft_origin)
-                        emit('aircraft_scene_origin_sent',position=aircraft_origin)
+                    if message_id == 0x6ef7 and character is not None:
+                        body = character.room_body(body, struct.unpack_from('>Q', world_body, 12)[0])
+                    if message_id == 0x0dcf:
+                        if aircraft_origin is not None:
+                            body = aircraft_scene_at_origin(body, aircraft_origin)
+                            emit('aircraft_scene_origin_sent',position=aircraft_origin)
+                        if character is not None:
+                            body = character.scene_body(body, struct.unpack_from('>Q', world_body, 12)[0])
                     return body
 
                 def send_gameplay_timers():
@@ -1248,7 +1272,8 @@ def main():
                                     name_size = struct.unpack_from('>I', profile, 16)[0]
                                     killer_name = profile[20:20 + name_size - 1]
                                 for response_id, response_body in round_result.native_messages(
-                                        native_result_room, native_result_name, kills=player_kills,
+                                        native_result_room, character.name if character is not None else native_result_name,
+                                        kills=player_kills,
                                         killer_uid=killer, killer_name=killer_name):
                                     response = struct.pack('>IHI',1,response_id,response_id)+response_body
                                     send(writer,0,body=encrypt(response,key))
@@ -1274,6 +1299,7 @@ def main():
                             posture_delta_sent=True
                             emit('posture_speed_delta_sent',crouch_cm_per_second=CROUCH_CM_PER_SECOND,
                                  prone_cm_per_second=PRONE_CM_PER_SECOND,
+                                 downed_cm_per_second=DOWNED_CM_PER_SECOND,
                                  records=struct.unpack_from('>H',payload)[0],
                                  scope='Offline posture calibration; not recovered server defaults')
                         environment_schedules=tuple(schedule for schedule in (environment,weather)
@@ -1343,6 +1369,40 @@ def main():
                             message_id = struct.unpack_from('>H', application, 4)[0] if len(application) >= 6 else None
                             request_body = application[26:]
                             emit('application_message', bytes=len(application), message_id=message_id)
+                            if args.character_profile_file is not None:
+                                if message_id == 0x02f9:
+                                    if awaiting_character and character is None:
+                                        template = (world_with_wardrobe(world_body, wardrobe.worn_clothes())
+                                                    if wardrobe is not None else world_body)
+                                        try:
+                                            submitted = LocalCharacter.from_submission(application)
+                                            record = submitted.actor_record(template, character_tail)
+                                            submitted.save(args.character_profile_file)
+                                        except (OSError, ValueError) as error:
+                                            record = world_record(template, character_tail)[0]
+                                            send_application_batch(writer, [(0x0303, struct.pack('>I', 1) + record + bytes(8))], key)
+                                            emit('local_character_creation_rejected', reason=str(error))
+                                        else:
+                                            character = submitted
+                                            awaiting_character = False
+                                            lobby.set_player_name(character.name)
+                                            send_application_batch(writer, [(0x0303, bytes(4) + record + bytes(8))], key)
+                                            emit('local_character_saved')
+                                            # The initial roster was deliberately empty so the client
+                                            # would show creation. Refresh it now, otherwise the
+                                            # client keeps the default male avatar for this session.
+                                            character_world = character.world_body(template, character_tail)
+                                            if args.world_time_tail_bytes is not None:
+                                                character_world = synchronize_lobby_clock(
+                                                    character_world, args.world_time_tail_bytes)
+                                            send_application_batch(writer, [(0x02EF, character_world)], key)
+                                            emit('world_body_response_sent',
+                                                 body_bytes=len(character_world),
+                                                 body_sha256=hashlib.sha256(character_world).hexdigest(),
+                                                 source='local character creation')
+                                    continue
+                                if character is None and message_id not in (0x02e4, 0x02f0):
+                                    continue
                             # Both observed quit-to-lobby flows send 02DD with
                             # the return flag 2. Closing the client uses 0.
                             active_exit = (message_id == 0x02dd and
@@ -1727,8 +1787,14 @@ def main():
                                          body_bytes=len(body),
                                          body_sha256=hashlib.sha256(body).hexdigest())
                             if world_body is not None and message_id == 0x02E4:
-                                reply_world_body = (world_with_wardrobe(world_body, wardrobe.worn_clothes())
-                                                    if wardrobe is not None else world_body)
+                                if args.character_profile_file is not None and character is None:
+                                    awaiting_character = True
+                                    reply_world_body = empty_world(world_body, character_tail)
+                                else:
+                                    reply_world_body = (world_with_wardrobe(world_body, wardrobe.worn_clothes())
+                                                        if wardrobe is not None else world_body)
+                                    if character is not None:
+                                        reply_world_body = character.world_body(reply_world_body, character_tail)
                                 if args.world_time_tail_bytes is not None:
                                     reply_world_body = synchronize_lobby_clock(reply_world_body, args.world_time_tail_bytes)
                                     emit('world_time_synchronized',

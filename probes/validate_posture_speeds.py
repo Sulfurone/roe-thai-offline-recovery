@@ -10,7 +10,7 @@ from unicorn import UC_HOOK_CODE
 from unicorn.x86_const import UC_X86_REG_EAX,UC_X86_REG_EDX,UC_X86_REG_ESP,UC_X86_REG_EIP
 
 sys.path.insert(0,str(ROOT))
-from offline_posture import posture_speed_delta
+from offline_posture import DOWNED_CM_PER_SECOND,posture_speed_delta
 
 c=NativeCodec()
 for address,pointer,value in ((0x107f145,0x25d1dc4,1),(0x107f18e,0x25d1db4,2)):
@@ -76,8 +76,9 @@ for row in range(3):
         results.append(dict(posture=row,mode=mode,values=result))
 for flag1,flag2,state_active in ((1,0,False),(0,1,False),(0,0,True)):
     c.invoke(0x106fb20,0,[entity,0,0,flag1,flag2,out,out+4,out+8])
-    if struct.unpack('<3f',c.uc.mem_read(out,12))!=(560.,560.,120.):
-        raise ValueError('Posture patch altered a special movement branch')
+    expected_speeds=(DOWNED_CM_PER_SECOND,)*3 if state_active else (560.,560.,120.)
+    if struct.unpack('<3f',c.uc.mem_read(out,12))!=expected_speeds:
+        raise ValueError('Unexpected special movement speed')
 report=dict(passed=True,decode=decoded,calculated=results,
             unrelated_property_bytes_preserved=True,fall_limit_preserved=True,
             limitation='Offline calibrated speeds, not recovered server defaults; live crouch/prone acceptance pending')
