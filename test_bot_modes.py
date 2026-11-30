@@ -82,7 +82,7 @@ class BotModeTests(unittest.TestCase):
         for uid,actor in bots.actors.items():
             x=120000 if uid==near else 185000
             actor['position']=actor['origin']=(x,121000,6505)
-        zone=SimpleNamespace(x=240000,y=121000,radius=190000)
+        zone=SimpleNamespace(x=240000,y=121000,radius=40000)
         bots.zones=SimpleNamespace(migration_target=lambda now:zone)
         ai.tick(100)
         previous_end=None
@@ -156,7 +156,7 @@ class BotModeTests(unittest.TestCase):
         actor=bots.actors[uid]
         x,y,z=actor['position']
         game.accept_self_position((x,y+ai.DETECT_DISTANCE+1000,z),100)
-        zone=SimpleNamespace(x=x+4000,y=y,radius=4500)
+        zone=SimpleNamespace(x=x+4000,y=y,radius=3500)
         bots.zones=SimpleNamespace(migration_target=lambda *_:zone)
         ai.tick(100)
         game.accept_self_position(game.player_position,100.2)
@@ -167,6 +167,41 @@ class BotModeTests(unittest.TestCase):
         movement=next(body for message,body in replies if message==0x25)
         self.assertEqual(struct.unpack_from('>H',movement,8)[0],ai.RUN_SPEED)
         self.assertNotIn(0x11d4,[message for message,_ in replies])
+
+    def test_safe_bots_hold_separate_positions_until_the_circle_moves(self):
+        game,bots,ai,uid=setup()
+        actor=bots.actors[uid]
+        x,y,z=actor['position']
+        zone=SimpleNamespace(x=x+12000,y=y,radius=14000)
+        bots.zones=SimpleNamespace(migration_target=lambda _:zone)
+        inside=(zone.x-8000,y,z)
+        self.assertIsNone(ai.zone_goal(inside,zone))
+        game.accept_self_position((x,y+20000,z),100)
+        for step in range(40):
+            now=100+step*.25
+            game.accept_self_position(game.player_position,now)
+            ai.tick(now)
+        near=actor['position']
+        self.assertEqual(ai.brains[uid].phase,'zone_hold')
+        self.assertFalse(actor.get('walking'))
+        self.assertGreater(zone.x-near[0],9000)
+
+        bots.streamed=True
+        actor['position']=(zone.x+12000,y,z)
+        for step in range(40):
+            ai.offscreen_zone(110+step*.5)
+        far=actor['position']
+        self.assertGreater(far[0]-zone.x,9000)
+        self.assertFalse(actor.get('zone_running'))
+        self.assertGreater(math.dist(near,far),18000)
+        self.assertEqual(ai.offscreen_zone(131),[])
+        self.assertEqual(actor['position'],far)
+
+        zone.x-=8000
+        zone.radius=4000
+        ai.offscreen_zone(132)
+        self.assertLess(actor['position'][0],far[0])
+        self.assertTrue(actor['zone_running'])
 
     def test_enemy_contact_interrupts_circle_migration_on_both_simulation_paths(self):
         from test_bot_squads import setup as squad_setup

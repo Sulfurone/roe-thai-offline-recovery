@@ -288,6 +288,12 @@ class BotAI:
             brain.patrol_waypoint=(brain.patrol_waypoint+1)%self.PATROL_WAYPOINTS
         return replies
 
+    def idle(self, uid, dt, zone):
+        if zone is None:
+            return self.patrol(uid,dt)
+        self.brains[uid].phase='zone_hold'
+        return self.stop_walking(uid)
+
     def aim_at(self,origin,target):
         # Sample once per reaction interval, never follow an unseen live target.
         dx,dy=target[0]-origin[0],target[1]-origin[1]
@@ -684,11 +690,13 @@ class BotAI:
         self.events.append(dict(action='bot_heal_started',uid=brain.uid,template=template,deadline=brain.heal_at))
         return self.stop(brain)+self.stop_walking(brain.uid,crouch=True)
 
-    def loot_nearby(self,brain,now,dt):
+    def loot_nearby(self,brain,now,dt,*,zone=None):
         world=self.game.ground_loot
         if brain.kit is None or world is None or not world.announced:return None
         point=self.bots.actors[brain.uid]['position']
         stack=world.stacks.get(brain.loot_entity)
+        if zone is not None and stack is not None and not self.inside_safe_zone(stack.position,zone):
+            stack=None
         if stack is not None and now>=brain.loot_until:
             brain.loot_avoid[stack.entity]=now+20
         if (stack is None or now>=brain.loot_until
@@ -700,7 +708,8 @@ class BotAI:
                               if deadline>now and entity in world.stacks}
             nearby=sorted((math.dist(point,stack.position),entity) for entity,stack in world.stacks.items()
                           if entity not in brain.loot_avoid and abs(point[2]-stack.position[2])<180
-                          and math.dist(point[:2],stack.position[:2])<1800)
+                          and math.dist(point[:2],stack.position[:2])<1800
+                          and (zone is None or self.inside_safe_zone(stack.position,zone)))
             stack=next((world.stacks[entity] for _,entity in nearby[:24]
                         if brain.kit.pickup_target(brain,world.stacks[entity].item) is not None),None)
             if stack is None:return None
@@ -855,7 +864,7 @@ class BotAI:
         if destination is None:return None
         if self.bots.zones is not None:
             zone=self.bots.zones.migration_target(now)
-            if zone is not None and math.hypot(destination[0]-zone.x,destination[1]-zone.y)>zone.radius:
+            if zone is not None and not self.inside_safe_zone(destination,zone):
                 brain.phase='zone_hold'
                 return self.stop_walking(brain.uid)
         brain.phase='follow_squad'
@@ -866,7 +875,7 @@ class BotAI:
                 return driving
         return self.walk_towards(brain.uid,destination,dt,speed=self.RUN_SPEED)
 
-    def drive_towards(self, brain, destination, now, dt, *, remote=False):
+    def drive_towards(self, brain, destination, now, dt, *, remote=False, zone_run=False):
         if self.driving is None or self.mode != 'combat':
             return None
         uid = brain.uid
@@ -878,7 +887,7 @@ class BotAI:
         if math.dist(self.bots.actors[uid]['position'], car.vehicle_position) > 430:
             brain.phase = 'approach_vehicle'
             return self.walk_towards(uid, car.vehicle_position, dt, speed=self.RUN_SPEED, arrival=290)
-        replies = self.driving.board(uid, car, destination, now)
+        replies = self.driving.board(uid, car, destination, now, zone_run=zone_run)
         if not replies:
             return None
         brain.phase = 'drive_vehicle'
@@ -1011,12 +1020,30 @@ class BotAI:
 
     def zone_destination(self, actor, now):
         if self.bots.zones is None:return None
-        point=actor['position']
         zone=self.bots.zones.migration_target(now)
+        return self.zone_goal(actor['position'],zone)
+
+    @staticmethod
+    def inside_safe_zone(point, zone):
+        # Keep some room for local movement without moving the whole roster to
+        # the center. Scale the margin down as the circle shrinks.
+        radius=zone.radius-min(4500,zone.radius*.30)
+        return math.hypot(point[0]-zone.x,point[1]-zone.y)<=radius
+
+    def zone_goal(self, point, zone):
         if zone is None:return None
-        if math.hypot(point[0]-zone.x,point[1]-zone.y) <= min(600, zone.radius / 4):
+        center=(zone.x,zone.y)
+        distance=math.dist(point[:2],center)
+        if not zone.radius and distance<=5:
             return None
-        return zone.x,zone.y,point[2]
+        if self.inside_safe_zone(point,zone):
+            if distance<=150 or not self.in_water(point):
+                return None
+            terrain=self.visibility.terrain
+            center_surface=foot_surface(terrain,terrain.height_at(*center))
+            if center_surface is None or center_surface[1]:
+                return None
+        return (*center,point[2])
 
     def zone_waypoint(self, point, target, blocked=()):
         return self.zone_navigation.waypoint(point,target,blocked) if self.zone_navigation else target
@@ -1084,7 +1111,7 @@ class BotAI:
                     and self.bots.visible(uid) and math.dist(actor['position'][:2],target[:2])>=DRIVE_MIN_DISTANCE
                     and (index<3 or brain is not None and brain.phase=='approach_vehicle')):
                 brain=self.brain_for(uid,now)
-                packets=self.drive_towards(brain,target,now,interval,remote=True)
+                packets=self.drive_towards(brain,target,now,interval,remote=True,zone_run=True)
                 if packets is not None:
                     replies.extend(packets)
                     continue
@@ -1180,15 +1207,19 @@ class BotAI:
             self.zone_navigation.prepare((zone.x,zone.y))
             self.zone_navigation.advance()
         if self.driving is not None and self.driving.trips:
-            if zone is not None:
-                for trip in self.driving.trips.values():
-                    trip.retarget((zone.x,zone.y,trip.destination[2]),now)
+            for uid,trip in self.driving.trips.items():
+                actor=self.bots.actors.get(uid)
+                if not trip.zone_run or actor is None:continue
+                target=self.zone_goal(actor['position'],zone)
+                if target is not None:trip.retarget(target,now)
             def should_dismount(uid,point):
                 if self.squads is not None and self.squads.rescue_target(uid) is not None:
                     return 'rescue'
                 if self.enemy_in_sight(uid,point,now,active and self.is_detailed(uid),
                                        rivals and self.rival_ready(uid,now)) is not None:
                     return 'combat'
+                if self.driving.trips[uid].zone_run and self.zone_goal(point,zone) is None:
+                    return 'safe_zone'
                 return None
 
             replies.extend(self.driving.tick(now,self.motion_tick(now),self.mode=='combat',should_dismount))
@@ -1289,7 +1320,7 @@ class BotAI:
                 brain.target=brain.last_known=brain.opponent=None
                 brain.sense_at=0
                 actor['zone_running']=True
-                driving = self.drive_towards(brain, zone_destination, now, dt)
+                driving = self.drive_towards(brain, zone_destination, now, dt, zone_run=True)
                 replies.extend(driving if driving is not None else
                                self.walk_towards(uid,self.zone_run_waypoint(brain,point,zone_destination,now),dt,
                                                  speed=self.RUN_SPEED,arrival=5))
@@ -1298,6 +1329,8 @@ class BotAI:
                 actor['origin']=point
                 brain.route.clear()
                 brain.zone_detour=None
+                if not (visible or investigating):
+                    replies.extend(self.stop_walking(uid))
             if not (active or can_fight_rivals or investigating) or now-brain.created<self.WARMUP:
                 replies.extend(self.stop_walking(uid))
                 brain.phase='waiting'
@@ -1333,8 +1366,8 @@ class BotAI:
                     if self.bots.streamed:replies.extend(self.stop_walking(uid,crouch=True))
                 else:
                     brain.phase='empty'
-                    looted=self.loot_nearby(brain,now,dt)
-                    replies.extend(self.patrol(uid,dt) if looted is None else looted)
+                    looted=self.loot_nearby(brain,now,dt,zone=zone)
+                    replies.extend(self.idle(uid,dt,zone) if looted is None else looted)
                 continue
             origin=(point[0],point[1],point[2]+150)
             recovery=self.recover(brain,visible,feet,now,dt)
@@ -1358,8 +1391,8 @@ class BotAI:
                     following=self.follow_squad(brain,now,dt)
                     if following is not None:replies.extend(following)
                     else:
-                        looted=self.loot_nearby(brain,now,dt)
-                        replies.extend(self.patrol(uid,dt) if looted is None else looted)
+                        looted=self.loot_nearby(brain,now,dt,zone=zone)
+                        replies.extend(self.idle(uid,dt,zone) if looted is None else looted)
                 continue
             if brain.kit is not None and not brain.reload_at and brain.firing is None and brain.kit.select(brain,distance):
                 replies.append(self.equipment(uid))

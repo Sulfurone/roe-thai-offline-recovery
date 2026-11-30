@@ -40,6 +40,7 @@ class Trip:
     progress_at: float = 0.
     distance_to_goal: float = math.inf
     detour_side: int = 1
+    zone_run: bool = False
 
     def retarget(self, destination, now):
         if destination[:2] != self.destination[:2]:
@@ -71,7 +72,7 @@ class BotDriving:
                     and math.dist(car.vehicle_position[:2], destination[:2]) <= distance + reach/3),
                    key=lambda car: math.dist(point, car.vehicle_position), default=None)
 
-    def board(self, uid, car, destination, now):
+    def board(self, uid, car, destination, now, *, zone_run=False):
         actor = self.bots.actors[uid]
         start = actor['position']
         end = car.vehicle_position
@@ -84,7 +85,7 @@ class BotDriving:
         heading = math.atan2(destination[1] - end[1], destination[0] - end[0])
         remaining = math.dist(end[:2],destination[:2])
         trip = Trip(car.vehicle_uid,destination,now,now,end[2]-floor,heading,
-                    progress_at=now,distance_to_goal=remaining)
+                    progress_at=now,distance_to_goal=remaining,zone_run=zone_run)
         first_step = self.route_step(trip,end,heading,remaining,350,.25)
         if first_step is None:
             self.retry_at[uid] = now+3

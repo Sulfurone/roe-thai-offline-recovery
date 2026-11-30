@@ -142,6 +142,28 @@ class SquadTests(unittest.TestCase):
                 for actual,expected in zip(forward,(math.cos(heading),math.sin(heading),0)):
                     self.assertAlmostEqual(actual,expected,places=6)
 
+    def test_circle_driver_parks_inside_the_safe_margin(self):
+        game,bots,_,ai,population=setup()
+        game.seated=True
+        uid=bots.FIRST_UID
+        point=bots.actors[uid]['position']
+        control=population.control
+        control.vehicle_template=jeep_template()
+        control.spawn_vehicle(point)
+        car=next(iter(control.vehicles.values()))
+        zone=SimpleNamespace(x=point[0]+16000,y=point[1],radius=15000)
+        bots.zones=SimpleNamespace(migration_target=lambda _:zone)
+        self.assertTrue(ai.driving.board(uid,car,(zone.x,zone.y,point[2]),100,zone_run=True))
+        bots.active.intersection_update({uid})
+        for other,actor in bots.actors.items():
+            if other!=uid:actor['position']=(60000,60000,6505)
+        for step in range(50):
+            ai.tick(100+step*.25)
+            if uid not in ai.driving.trips:break
+        self.assertNotIn(uid,ai.driving.trips)
+        self.assertEqual(ai.driving.events[-1]['reason'],'safe_zone')
+        self.assertGreater(zone.x-car.vehicle_position[0],9000)
+
     def test_driver_checks_clearance_beyond_the_next_step_and_parks_at_a_wall(self):
         game,bots,_,ai,population=setup()
         uid=bots.FIRST_UID

@@ -125,7 +125,10 @@ class BotDescentTests(unittest.TestCase):
         for now in (150.5,151,151.5,152):
             self.assertEqual(ai.tick(now),[])
         self.assertFalse(bots.actors[uid].get('zone_running'))
-        self.assertEqual(bots.actors[uid]['origin'],(121000,120000,6505))
+        point=bots.actors[uid]['position']
+        self.assertEqual(bots.actors[uid]['origin'],point)
+        self.assertTrue(ai.inside_safe_zone(point,center))
+        self.assertLess(point[0],center.x)
 
     def test_large_roster_rotates_active_updates_after_spending_time_slice(self):
         game=OfflineGameplay()
