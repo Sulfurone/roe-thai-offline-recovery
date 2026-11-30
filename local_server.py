@@ -20,8 +20,8 @@ import webbrowser
 from tpdu import FrameReader, FrameWriter, auth_info, decrypt, encrypt, frame
 from thai_profile import LocalCharacter, empty_world, save_submission, world_record
 from offline_environment import (EnvironmentSchedule, MatchWeather, NATIVE_WEATHER_IDS,
-                                 WeatherSchedule, environment_clock, environment_weather,
-                                 synchronize_lobby_clock)
+                                 WeatherDelivery, WeatherSchedule, environment_clock,
+                                 environment_weather, synchronize_lobby_clock)
 from offline_gameplay import OfflineGameplay,ACTOR_UID,JEEP_UID,TYPED_ACTOR_UID,TYPED_VEHICLE_UID
 from offline_control import ControlHub, ControlServer, PRE_MATCH_CONTROLS
 from control_actions import ControlSession
@@ -762,7 +762,7 @@ def main():
                 aircraft_origin = aircraft_end = None
                 gameplay = control_session = bots = combat = population = None
                 ai = parcels = blast = zones = match_weather = glass = supplies = None
-                zone_damage = survivors = round_result = environment = weather = None
+                zone_damage = survivors = round_result = environment = weather = weather_delivery = None
                 control_ready_after = None
                 posture_delta_sent = False
                 player_kills = 0
@@ -771,7 +771,8 @@ def main():
                     nonlocal aircraft_origin, aircraft_end, gameplay, control_session
                     nonlocal bots, combat, population, ai, parcels, blast, zones
                     nonlocal match_weather, glass, supplies, zone_damage, survivors, round_result
-                    nonlocal environment, weather, control_ready_after, posture_delta_sent, player_kills
+                    nonlocal environment, weather, weather_delivery
+                    nonlocal control_ready_after, posture_delta_sent, player_kills
                     nonlocal loaded_pushes_sent, map_load_count, map_pushes_sent, player_pushes_sent
                     nonlocal cadence, world_batch_total, match_scene_sent
                     nonlocal landing_traffic, landing_priority
@@ -811,6 +812,7 @@ def main():
                                                args.environment_weather_transition,
                                                args.environment_weather_ready_delay)
                                if args.environment_weather is not None else None)
+                    weather_delivery = WeatherDelivery()
                     gameplay = OfflineGameplay(reload_original=args.gameplay_original_reload,reload_seconds=args.gameplay_reload_seconds,vitals_enabled=args.gameplay_vitals,throwables_enabled=args.gameplay_throwables,auto_board=args.gameplay_auto_seat,
                         auto_board_delay=args.gameplay_auto_board_delay,
                         magazine=args.gameplay_starting_magazine,
@@ -980,6 +982,14 @@ def main():
                              vehicle_position=gameplay.vehicle_position,
                              inventory_stage=gameplay.inventory_test_stage,
                              deployment_phase=gameplay.deployment_phase)
+                def send_weather(packet):
+                    outgoing = weather_delivery.request(packet, time.monotonic())
+                    if outgoing is not None:
+                        send_application_batch(writer, [outgoing], key)
+                        if outgoing != packet:
+                            _, preset, _, _ = struct.unpack('>4I', packet[1])
+                            emit('weather_audio_reset', target_weather_id=preset)
+
                 def send_environment_timers():
                     if lobby is not None and not loaded_pushes_sent:return
                     if environment is None:
@@ -1001,8 +1011,7 @@ def main():
                         if (weather is None and match_weather is not None
                                 and (control_session is None or control_session.weather_id is None)):
                             w_id, w_body = environment_weather(match_weather.current, 0)
-                            w_resp = struct.pack('>IHI', 1, w_id, w_id) + w_body
-                            send(writer, 0, body=encrypt(w_resp, key))
+                            send_weather((w_id, w_body))
                             if control_session is not None:
                                 control_session.weather_id = match_weather.current
                             emit('environment_weather_sent', message_id=w_id,
@@ -1015,8 +1024,7 @@ def main():
                         weather_packet=weather.take()
                     if weather_packet is not None:
                         weather_id,weather_body=weather_packet
-                        response=struct.pack('>IHI',1,weather_id,weather_id)+weather_body
-                        send(writer,0,body=encrypt(response,key))
+                        send_weather(weather_packet)
                         _,preset,transition,mode=struct.unpack('>4I',weather_body)
                         emit('environment_weather_sent',message_id=weather_id,
                              weather_id=preset,transition_seconds=transition,mode=mode,
@@ -1050,6 +1058,9 @@ def main():
                         try:
                             replies, description = control_session.execute(item)
                             for response_id, response_body in replies:
+                                if response_id == 0x4817:
+                                    send_weather((response_id, response_body))
+                                    continue
                                 response = struct.pack('>IHI', 1, response_id, response_id) + response_body
                                 send(writer, 0, body=encrypt(response, key))
                             if item['action'] == 'weather' and weather is not None:
@@ -1065,8 +1076,7 @@ def main():
                                     if (weather is None and match_weather is not None
                                             and control_session.weather_id is None):
                                         w_id, w_body = environment_weather(match_weather.current, 0)
-                                        w_resp = struct.pack('>IHI', 1, w_id, w_id) + w_body
-                                        send(writer, 0, body=encrypt(w_resp, key))
+                                        send_weather((w_id, w_body))
                                         control_session.weather_id = match_weather.current
                                         emit('environment_weather_sent', message_id=w_id,
                                              weather_id=match_weather.current, transition_seconds=0, mode=0,
@@ -1178,7 +1188,7 @@ def main():
                             if match_weather is not None and gameplay.vitals.current:
                                 change=match_weather.tick(time.monotonic(),zones.started)
                                 if change is not None:
-                                    send_application_batch(writer,[change],key)
+                                    send_weather(change)
                                     if control_session is not None:
                                         control_session.weather_id=match_weather.current
                                     emit('match_weather_changed',weather_id=match_weather.current,
@@ -1307,8 +1317,16 @@ def main():
                                                     and schedule.armed_at is not None
                                                     and not schedule.sent)
                         environment_timer=bool(environment_schedules and state=='transport_ready')
+                        if state == 'transport_ready' and weather_delivery.due_at is not None:
+                            deferred_weather = weather_delivery.take(time.monotonic())
+                            if deferred_weather is not None:
+                                send_application_batch(writer, [deferred_weather], key)
+                                _, preset, transition, _ = struct.unpack('>4I', deferred_weather[1])
+                                emit('weather_after_audio_reset', weather_id=preset,
+                                     transition_seconds=transition)
                         max_background_seconds=max(max_background_seconds,time.monotonic()-loop_started)
                         if not reader.pending and (gameplay_timers or environment_timer or control is not None
+                                                   or weather_delivery.due_at is not None
                                                    or population is not None or lobby_pushes or writer.pending
                                                    or args.stop_on_stdin_close):
                             wait=min(.25,max(0,deadline-time.monotonic()))
@@ -1322,6 +1340,8 @@ def main():
                                 wait=min(wait,max(0,min(schedule.armed_at
                                                       for schedule in environment_schedules)
                                                    - time.monotonic()))
+                            if weather_delivery.due_at is not None:
+                                wait=min(wait,max(0,weather_delivery.due_at-time.monotonic()))
                             readable,writable,_=select.select([connection],[connection] if writer.pending else [],[],wait)
                             if stop_requested.is_set():
                                 break

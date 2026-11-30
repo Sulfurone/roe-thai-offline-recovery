@@ -2,7 +2,8 @@ import struct
 import unittest
 
 from offline_environment import (EnvironmentSchedule, MatchWeather, NATIVE_WEATHER_IDS,
-                                 WeatherSchedule, environment_weather, synchronize_lobby_clock)
+                                 WeatherDelivery, WeatherSchedule, environment_weather,
+                                 synchronize_lobby_clock)
 
 
 class EnvironmentScheduleTests(unittest.TestCase):
@@ -65,6 +66,33 @@ class EnvironmentScheduleTests(unittest.TestCase):
         self.assertEqual(schedule.take(now=22),
                          (0x4817,struct.pack('>4I',0,12,15,0)))
         self.assertIsNone(schedule.take(now=30))
+
+    def test_rain_to_cloudy_delivers_a_dry_preset_before_the_requested_blend(self):
+        delivery = WeatherDelivery()
+        rain = environment_weather(4, 30)
+        cloudy = environment_weather(9, 30)
+        self.assertEqual(delivery.request(rain, 10), rain)
+        self.assertEqual(delivery.request(cloudy, 45), environment_weather(7, 1))
+        self.assertIsNone(delivery.take(46))
+        self.assertEqual(delivery.take(46.25), cloudy)
+        self.assertIsNone(delivery.take(47))
+        haze = environment_weather(11, 15)
+        self.assertEqual(delivery.request(haze, 80), haze)
+
+    def test_latest_weather_request_replaces_or_cancels_pending_weather(self):
+        delivery = WeatherDelivery()
+        storm = environment_weather(5, 15)
+        cloudy = environment_weather(9, 0)
+        haze = environment_weather(11, 15)
+        self.assertEqual(delivery.request(storm, 10), storm)
+        self.assertEqual(delivery.request(cloudy, 30), environment_weather(7, 1))
+        self.assertIsNone(delivery.request(haze, 30.5))
+        self.assertEqual(delivery.take(31.25), haze)
+
+        self.assertEqual(delivery.request(storm, 60), storm)
+        self.assertEqual(delivery.request(cloudy, 80), environment_weather(7, 1))
+        self.assertEqual(delivery.request(storm, 80.5), storm)
+        self.assertIsNone(delivery.take(82))
 
     def test_match_weather_starts_after_landing_and_defers_after_manual_change(self):
         weather=MatchWeather(13,2)

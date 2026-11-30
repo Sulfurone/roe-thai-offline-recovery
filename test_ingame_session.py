@@ -452,9 +452,13 @@ class IngameSessionTests(unittest.TestCase):
                     self.assertIn('ready=1\n', status)
                     menu = MailboxClient(directory)
                     packets = []
-                    for command, count in ((dict(action='weather', weather_id=2, transition=30), 1),
-                                           (dict(action='weapon', template=10202, ammo=60, distance=3, count=1), 2),
-                                           (dict(action='vehicle', config=101, distance=6), 3)):
+                    commands = [(dict(action='weather', weather_id=2, transition=30), 1),
+                                (dict(action='weapon', template=10202, ammo=60, distance=3, count=1), 2),
+                                (dict(action='vehicle', config=101, distance=6), 3)]
+                    if interface == '--launcher-control':
+                        commands.extend(((dict(action='weather', weather_id=4, transition=15), 1),
+                                         (dict(action='weather', weather_id=9, transition=15), 2)))
+                    for command, count in commands:
                         if aircraft and command['action'] == 'weapon':
                             self.assertIn(0x6542, [message for message, _ in flight_packets])
                             launch = next(body for message, body in flight_packets if message == 0x6564)
@@ -482,7 +486,12 @@ class IngameSessionTests(unittest.TestCase):
                                 break
                             time.sleep(.02)
                         self.assertEqual(state['status'], 'sent')
-                    self.assertEqual([message for message, _ in packets], [0x4817, 0x821, 0x821, 0x654b, 0x6554, 0x656e])
+                    self.assertEqual([message for message, _ in packets[:6]], [0x4817, 0x821, 0x821, 0x654b, 0x6554, 0x656e])
+                    if interface == '--launcher-control':
+                        self.assertEqual(packets[6:], [
+                            (0x4817, struct.pack('>4I', 0, preset, transition, 0))
+                            for preset, transition in ((4, 15), (7, 1), (9, 15))
+                        ])
                     if vitals:
                         self.assertEqual(len(life_packets),1)
                         self.assertEqual(struct.unpack('>QBBBII',life_packets[0]),(256,0,1,0,400 if medicine else 1000,1000))

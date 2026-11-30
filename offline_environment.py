@@ -22,6 +22,8 @@ from offline_motion import actor_motion
 # out of the public interface.  ID 1 is the native default/reset state; ID 2
 # is explicit clear weather.
 NATIVE_WEATHER_IDS = frozenset((*range(1, 23), 24, 25))
+_WEATHER_WITH_SOUND = frozenset((*range(1, 9), 12, 24))
+_RAIN_OR_THUNDER_SOUND = frozenset((3, 4, 5, 6, 24))
 
 
 def environment_clock(hour, timestamp=None):
@@ -72,6 +74,41 @@ def environment_weather(weather_id, transition_seconds=30, mode=0, result=0):
     if type(result) is not int or result != 0:
         raise ValueError('Thai weather result field must be zero')
     return 0x4817, struct.pack('>4I', result, weather_id, transition_seconds, mode)
+
+
+class WeatherDelivery:
+    """Lead into presets missing a native sound row with a brief dry blend."""
+
+    def __init__(self):
+        self.current = None
+        self.pending = None
+        self.due_at = None
+
+    def request(self, packet, now):
+        preset = struct.unpack_from('>I', packet[1], 4)[0]
+        if preset not in _WEATHER_WITH_SOUND:
+            if self.current in _RAIN_OR_THUNDER_SOUND:
+                # The Thai EuSoundTable has no rows for cloudy or haze. The
+                # native mixer keeps its previous rain/thunder values for them.
+                # Apply overcast's zero values first and leave time for its
+                # update. Two immediate packets can collapse in the client.
+                self.current = 7
+                self.pending = packet
+                self.due_at = now + 1.25
+                return environment_weather(self.current, 1)
+            if self.pending is not None:
+                self.pending = packet
+                return None
+        self.pending = self.due_at = None
+        self.current = preset
+        return packet
+
+    def take(self, now):
+        if self.due_at is not None and now >= self.due_at:
+            packet = self.pending
+            self.pending = self.due_at = None
+            return self.request(packet, now)
+        return None
 
 
 @dataclass
