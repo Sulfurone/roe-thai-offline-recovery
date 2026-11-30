@@ -23,7 +23,7 @@ from tpdu import decrypt,encrypt,frame,read_frame
 
 class SquadSessionTests(unittest.TestCase):
     def test_squad_startup_and_teammate_hp_use_the_real_encrypted_stream(self):
-        self.check_team_startup(native_lobby=False, auto_fill=True)
+        self.check_team_startup(native_lobby=False, auto_fill=True, map_marks=True)
 
     def test_player_rescue_restores_teammate_and_releases_local_actor_over_encrypted_stream(self):
         self.check_team_startup(native_lobby=False,auto_fill=True,rescue=True)
@@ -33,7 +33,7 @@ class SquadSessionTests(unittest.TestCase):
             with self.subTest(auto_fill=auto_fill):
                 self.check_team_startup(native_lobby=True, auto_fill=auto_fill)
 
-    def check_team_startup(self, *, native_lobby, auto_fill, rescue=False):
+    def check_team_startup(self, *, native_lobby, auto_fill, rescue=False, map_marks=False):
         size = 4 if auto_fill else 1
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary)
@@ -139,6 +139,22 @@ class SquadSessionTests(unittest.TestCase):
                             offset+=65
                         self.assertEqual(len(set(members)),size)
                         self.assertEqual(struct.unpack_from('>Q',snapshot,len(snapshot)-8)[0],1)
+                        if map_marks:
+                            def receive_mark():
+                                while True:
+                                    message, body = receive()
+                                    if message == 0xd70:
+                                        name_bytes, = struct.unpack_from('>I', body, 12)
+                                        return struct.unpack_from('>2i', body, 16 + name_bytes + 37)
+
+                            for mark in ((256455,165045), (215550,290060), (-1,-1)):
+                                send(0xd71, struct.pack('>3iBI', *mark, 0, 0, 0))
+                                end = time.monotonic() + 2
+                                echoed = receive_mark()
+                                while echoed != mark and time.monotonic() < end:
+                                    echoed = receive_mark()
+                                self.assertEqual(echoed, mark)
+                                self.assertEqual(receive_mark(), mark)
                         target=struct.pack('>Q',BotRoster.FIRST_UID)
                         send(0xd64,target)
                         deadline=time.monotonic()+3

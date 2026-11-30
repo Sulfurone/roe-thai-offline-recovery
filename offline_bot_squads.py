@@ -10,6 +10,10 @@ from offline_peer_messages import ACTOR_ALIVE, ACTOR_END_RESCUE, actor_status
 from offline_vehicles import LAND_VEHICLES
 
 
+MAP_MARK_REQUEST = 0x0d71
+MAP_MARK_BODY = struct.Struct('>3iBI')
+
+
 class BotSquads:
     SIZE = 4
     CONTACT_SECONDS = 8.
@@ -33,6 +37,7 @@ class BotSquads:
         self.bleed_next = {}
         self.visibility = None
         self.player_name = b'Player\0'
+        self.player_map_mark = (0, 0)
         bots.squads = self
         from offline_vitals import Vitals
         for uid in self.teams:
@@ -112,6 +117,13 @@ class BotSquads:
         return self.rescues[rescuer][0]==target
 
     def handle(self, message, body, now):
+        if message == MAP_MARK_REQUEST:
+            if self.game.actor_ready and len(body) == MAP_MARK_BODY.size:
+                x, y, z, flags, marker_type = MAP_MARK_BODY.unpack(body)
+                if (z, flags, marker_type) == (0, 0, 0) and (
+                        (x, y) == (-1, -1) or (0 <= x <= 409600 and 0 <= y <= 409600)):
+                    self.player_map_mark = (x, y)
+            return []
         # Original E9F7A0 -> 1279480 sends the target UID on D64.
         # E9F800 -> 12794B0 cancels that target on D66.
         if message not in (0xd64,0xd66):return None
@@ -252,9 +264,12 @@ class BotSquads:
             # DD5920 +A5 is the EuVehicleTable config ID. Zero overwrites
             # the native map's Chopper/Glider/Car state with Normal.
             body += struct.pack('>3iB5If', *point, 0, 1000, health, 1000, hp.down_hp, vehicle, 0.)
+            # DD5920 +AD/+B1 are the map pin. The D70 callback updates
+            # the native map from these fields, including the player's row.
+            body += struct.pack('>2i', *self.player_map_mark) if own else bytes(8)
             # The callback derives death from HP. The trailing bytes indicate
             # offline/special states; they are not death flags.
-            body += bytes(26)+struct.pack('>BB',0,int(airborne))
+            body += bytes(18)+struct.pack('>BB',0,int(airborne))
         return 0x0d70, body + struct.pack('>Q', 1)
 
     def tick(self, now):
