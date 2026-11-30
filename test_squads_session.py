@@ -140,6 +140,17 @@ class SquadSessionTests(unittest.TestCase):
                         self.assertEqual(len(set(members)),size)
                         self.assertEqual(struct.unpack_from('>Q',snapshot,len(snapshot)-8)[0],1)
                         if map_marks:
+                            point=(326000,271700,6505)
+                            send(0xd7a,struct.pack('>3iB3iB3iB',325800,271700,6505,0,*point,0,*point,0))
+                            end=time.monotonic()+2
+                            ping=None
+                            while time.monotonic()<end:
+                                message,body=receive()
+                                if message==0xd7b:
+                                    ping=body
+                                    break
+                            self.assertEqual(ping,struct.pack('>Q3iBB',members[0],*point,0,0))
+
                             def receive_mark():
                                 while True:
                                     message, body = receive()

@@ -6,6 +6,7 @@ movement, targeting and the wire format use this server's own ROE adapters.
 import math
 import struct
 
+from offline_gameplay import QUICK_PING_REQUEST
 from offline_peer_messages import ACTOR_ALIVE, ACTOR_END_RESCUE, actor_status
 from offline_vehicles import LAND_VEHICLES
 
@@ -18,6 +19,8 @@ class BotSquads:
     SIZE = 4
     CONTACT_SECONDS = 8.
     RESCUE_SECONDS = 8
+    WAYPOINT_ARRIVAL = 250
+    WAYPOINT_SECONDS = 60.
 
     def __init__(self, game, bots, *, size=4, auto_fill=True):
         if size not in (2,4):raise ValueError('Unsupported squad size')
@@ -38,6 +41,8 @@ class BotSquads:
         self.visibility = None
         self.player_name = b'Player\0'
         self.player_map_mark = (0, 0)
+        self.player_waypoint = None
+        self.player_waypoint_until = 0.
         bots.squads = self
         from offline_vitals import Vitals
         for uid in self.teams:
@@ -117,6 +122,13 @@ class BotSquads:
         return self.rescues[rescuer][0]==target
 
     def handle(self, message, body, now):
+        if message == QUICK_PING_REQUEST:
+            point = self.game.quick_ping_point(body)
+            if point is None:
+                return []
+            self.player_waypoint = point
+            self.player_waypoint_until = now + self.WAYPOINT_SECONDS
+            return [self.game.quick_ping_notice(point)]
         if message == MAP_MARK_REQUEST:
             if self.game.actor_ready and len(body) == MAP_MARK_BODY.size:
                 x, y, z, flags, marker_type = MAP_MARK_BODY.unpack(body)
@@ -213,6 +225,9 @@ class BotSquads:
                 and game.actor_ready and self.standing(game.actor_uid)
                 and game.deployment_phase in ('ground','landed')
                 and (not game.seated or getattr(game,'map_vehicle_config',0) in LAND_VEHICLES))
+
+    def waypoint_destination(self, now):
+        return self.player_waypoint if now < self.player_waypoint_until else None
 
     def follow_destination(self, uid, now):
         leader = self.game.actor_uid if self.follows_player(uid) else self.leader(uid)

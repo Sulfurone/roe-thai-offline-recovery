@@ -308,6 +308,48 @@ class SquadTests(unittest.TestCase):
         self.assertEqual(ai.brains[uid].phase,'follow_squad')
         self.assertFalse(bots.actors[uid].get('zone_running'))
 
+    def test_q_waypoint_redirects_allies_and_holds_them_until_a_minute_without_q(self):
+        for detailed in (True,False):
+            with self.subTest(detailed=detailed):
+                game,bots,squads,ai,_=setup()
+                allies=squads.members(game.actor_uid)[1:]
+                for uid,actor in bots.actors.items():
+                    if uid not in allies:
+                        actor['position']=(160000,160000,6505)
+                if not detailed:
+                    bots.active.clear()
+
+                def ping(point,now):
+                    body=struct.pack('>3iB3iB3iB',*game.player_position,0,*point,0,*point,0)
+                    self.assertEqual(squads.handle(0xd7a,body,now),
+                                     [(0xd7b,struct.pack('>Q3iBB',game.actor_uid,*point,0,0))])
+
+                first=(123000,121000,6505)
+                ping(first,100)
+                start={uid:bots.actors[uid]['position'] for uid in allies}
+                ai.tick(100)
+                ai.tick(100.5)
+                for uid in allies:
+                    self.assertLess(math.dist(bots.actors[uid]['position'],first),math.dist(start[uid],first))
+
+                latest=(120400,123800,6505)
+                ping(latest,101)
+                for step in range(20):
+                    ai.tick(101+step*.5)
+                held={uid:bots.actors[uid]['position'] for uid in allies}
+                for point in held.values():
+                    self.assertLessEqual(math.dist(point,latest),squads.WAYPOINT_ARRIVAL)
+
+                ping(latest,150)
+                self.assertEqual(squads.handle(0xd7a,b'',200),[])
+                ai.tick(201)
+                ai.tick(209.5)
+                self.assertEqual({uid:bots.actors[uid]['position'] for uid in allies},held)
+                ai.tick(210)
+                for uid in allies:
+                    self.assertLess(math.dist(bots.actors[uid]['position'],game.player_position),
+                                    math.dist(held[uid],game.player_position))
+
     def test_horn_recruits_only_allies_to_free_passenger_seats(self):
         for config,expected_seats in ((101,[2,3,4]),(102,[2])):
             with self.subTest(config=config):

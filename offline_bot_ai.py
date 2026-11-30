@@ -831,7 +831,8 @@ class BotAI:
             origin=(*point[:2],point[2]+150)
             follows_player=self.squads and self.squads.follows_player(uid)
             if (self.outside_circle(point,zone) and not follows_player
-                    or follows_player and self.squads.follow_destination(uid,now) is not None):
+                    or follows_player and (self.squads.waypoint_destination(now) is not None
+                                           or self.squads.follow_destination(uid,now) is not None)):
                 brain.opponent=None
                 brain.visible=False
                 brain.last_known=None
@@ -905,6 +906,15 @@ class BotAI:
                 if board:
                     return self.stop_firing(brain)+board
                 return self.walk_towards(brain.uid,car.vehicle_position,dt,speed=self.RUN_SPEED,arrival=300)
+        if follows_player:
+            destination=self.squads.waypoint_destination(now)
+            if destination is not None:
+                brain.phase='follow_waypoint'
+                brain.loot_entity=None
+                if math.dist(self.squads.position(brain.uid)[:2],destination[:2])<=self.squads.WAYPOINT_ARRIVAL:
+                    return self.stop(brain)
+                return self.walk_towards(brain.uid,destination,dt,speed=self.RUN_SPEED,
+                                         arrival=self.squads.WAYPOINT_ARRIVAL)
         destination=self.squads.follow_destination(brain.uid,now) if self.squads else None
         if destination is None:return None
         if self.bots.zones is not None and not follows_player:
