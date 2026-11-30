@@ -96,6 +96,12 @@ class BotRoster:
     def same_team(self, first, second):
         return self.squads is not None and self.squads.same_team(first, second)
 
+    def is_crouching(self, uid):
+        # The native rescue status plays its own crouched animation without
+        # changing the locomotion flag that ordinary crouching uses.
+        return (self.actors[uid].get('crouched',False)
+                or self.squads is not None and uid in self.squads.rescues)
+
     def active_actors(self):
         if self.streamed:
             return ((uid,self.actors[uid]) for uid in sorted(self.active))

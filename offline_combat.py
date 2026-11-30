@@ -14,6 +14,12 @@ from offline_armour import local_region
 from offline_weapons import MUZZLE_VELOCITIES,WEAPONS
 
 
+BODY_RADIUS=45
+CROUCH_BODY_HEIGHTS=(30,65,95)
+CROUCH_MAX_HEIGHT=CROUCH_BODY_HEIGHTS[-1]+BODY_RADIUS
+CROUCH_HEAD_HEIGHT=105
+
+
 def death_packet(uid):
     if type(uid) is not int or not 0<uid<2**64:raise ValueError('Invalid death owner')
     return 0x533,struct.pack('>IQ',0,uid)
@@ -39,6 +45,7 @@ class Shot:
     fallback: tuple | None = None
     scene: tuple | None = None
     scene_applied: bool = False
+    crouched_targets: frozenset[int] | None = None
 
 
 class BotCombat:
@@ -107,6 +114,11 @@ class BotCombat:
             current[uid]=positions
         self.recent_positions=current
 
+    def crouched_for_shot(self,shot,uid):
+        if shot.crouched_targets is not None:
+            return uid in shot.crouched_targets
+        return self.bots.is_crouching(uid)
+
     def ray_hit(self,shot,now,aim):
         """Intersect the muzzle trajectory with current or recently displayed bodies."""
         origin=shot.origin
@@ -125,7 +137,7 @@ class BotCombat:
             feet={foot}
             feet.update(position for at,revision,position in self.recent_positions.get(uid,())
                         if 0<=now-at<=self.POSITION_WINDOW and revision==activation)
-            heights=(30,50) if hp.downed else (30,65,95) if actor.get('crouched') else (45,90,135)
+            heights=(30,50) if hp.downed else CROUCH_BODY_HEIGHTS if self.crouched_for_shot(shot,uid) else (45,90,135)
             for point in feet:
                 for height in heights:
                     center=(point[0]-origin[0],point[1]-origin[1],point[2]+height-origin[2])
@@ -133,8 +145,8 @@ class BotCombat:
                     adjusted=(*center[:2],center[2]+drop*projection**2)
                     projection=sum(a*b for a,b in zip(adjusted,unit))
                     radial_sq=sum(v*v for v in adjusted)-projection**2
-                    if radial_sq>45**2:continue
-                    half=math.sqrt(45**2-radial_sq)
+                    if radial_sq>BODY_RADIUS**2:continue
+                    half=math.sqrt(BODY_RADIUS**2-radial_sq)
                     entry=max(0,projection-half)
                     if projection+half<=0 or entry>=closest:continue
                     closest=entry
@@ -173,7 +185,10 @@ class BotCombat:
         origin,aim=tuple(coords[:3]),tuple(coords[3:])
         if math.dist(origin,g.player_position)>500 or math.dist(origin,aim)<1:return False
         serial=struct.unpack_from('>I',body,24)[0]
-        shot=Shot(now,origin,aim,item.template,serial)
+        # Delayed reports and the fallback must use the pose this shot saw,
+        # even if the rescue ends before the server resolves the hit.
+        crouched=frozenset(uid for uid,_ in self.bots.active_actors() if self.bots.is_crouching(uid))
+        shot=Shot(now,origin,aim,item.template,serial,crouched_targets=crouched)
         if self.visibility is not None:
             fallback_aim=self.fallback_aim(shot)
             shot.fallback,reason=self.ray_hit(shot,now,fallback_aim)
@@ -284,6 +299,9 @@ class BotCombat:
         tolerance=100+distance*self.PELLET_SLOPE if shotgun else 100
         if not 0<=distance<=limit or min(lateral,corrected)>tolerance:
             return reject('shot_trajectory',h.target_uid)
+        if (not hp.downed and self.crouched_for_shot(candidate,h.target_uid)
+                and h.impact[2]-p[2]>CROUCH_MAX_HEIGHT):
+            return reject('impact_above_crouched_target',h.target_uid)
         self.seen[h.sequence]=now
         if len(self.seen)>512:del self.seen[next(iter(self.seen))]
         return self.apply_hit(candidate,h.target_uid,p,h.impact,h.part,source='client_collision',sequence=h.sequence)
@@ -301,7 +319,7 @@ class BotCombat:
             return []
         before=hp.down_hp if hp.downed else hp.current
         was_downed=hp.downed
-        headshot=not was_downed and (impact[2]-foot[2]>=105 if self.bots.actors[uid].get('crouched')
+        headshot=not was_downed and (impact[2]-foot[2]>=CROUCH_HEAD_HEIGHT if self.crouched_for_shot(shot,uid)
                                     else local_region(impact,foot)=='head')
         damage=before if headshot and shot.weapon//100==101 else self.DAMAGE
         replies=self.bots.damage(uid,damage,killer=self.game.actor_uid,weapon=shot.weapon,headshot=headshot)

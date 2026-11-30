@@ -4,10 +4,11 @@ import unittest
 from unittest.mock import patch
 
 from offline_combat import BotCombat, Shot
-from offline_inventory import OfflineInventory
+from offline_inventory import Item, OfflineInventory
 from offline_match_status import room_kill_broadcast,survivor_count
 from offline_peer_messages import ACTOR_ALIVE, ACTOR_DOWNED, ACTOR_END_RESCUE, ACTOR_RESCUE, actor_status
 from test_bot_squads import setup
+from test_hit_reports import hit_body
 
 
 class SquadRecoveryTests(unittest.TestCase):
@@ -88,6 +89,54 @@ class SquadRecoveryTests(unittest.TestCase):
         self.assertNotIn(0x533,[mid for mid,_ in packets])
         self.assertIn(actor_status(rescuer,ACTOR_END_RESCUE),packets)
         self.assertIn(actor_status(uid,ACTOR_ALIVE),packets)
+
+    def test_rescue_animation_uses_crouched_hitbox_for_both_shot_paths(self):
+        for native in (False,True):
+            for height,after_rescue,expected in ((90,False,2),(116,False,1),(160,False,None),
+                                                (116,True,2),(160,True,1)):
+                with self.subTest(native=native,height=height,after_rescue=after_rescue):
+                    game,bots,squads,ai,_=setup()
+                    target=bots.FIRST_UID+3
+                    rescuer=target+1
+                    foot=(121800,121000,6505)
+                    bots.actors[target]['position']=(foot[0]+170,*foot[1:])
+                    bots.actors[rescuer]['position']=foot
+                    self.knock(bots,target)
+                    brain=ai.brain_for(rescuer,100)
+                    self.assertIn(actor_status(rescuer,ACTOR_RESCUE),ai.rescue_teammate(brain,100,0))
+                    self.assertFalse(bots.actors[rescuer].get('crouched',False))
+
+                    game.inventory=OfflineInventory(0)
+                    game.inventory.items[1,1]=Item(1,10102,0x100101,1)
+                    game.selected_slot=1
+                    game.set_weapon_magazine((1,1),5)
+                    game.player_position=(foot[0],foot[1]-1000,foot[2])
+                    origin=(*game.player_position[:2],foot[2]+height)
+                    impact=(*foot[:2],origin[2])
+                    combat=BotCombat(game,bots,ai.visibility)
+                    self.assertEqual(ai.actor_impact(origin,impact,foot,target_uid=rescuer) is not None,
+                                     height<=140)
+                    if after_rescue:
+                        squads.recovery_tick(108)
+                    fired=108.01 if after_rescue else 107.99
+                    shot=struct.pack('>6fIB',*origin,*impact,6,0)
+                    before=game.magazine
+                    game.handle(0x11d3,shot)
+                    self.assertTrue(combat.record_shot(shot,before,fired))
+                    # Finish the action before the pending report resolves.
+                    if not after_rescue:
+                        squads.recovery_tick(108)
+                    self.assertNotIn(rescuer,squads.rescues)
+                    if native:
+                        report=bytearray(hit_body(shot_serial=6,shooter=origin,muzzle=origin,target=foot,impact=impact))
+                        struct.pack_into('>Q',report,4,rescuer)
+                        replies=combat.handle(report,108.03)
+                    else:
+                        replies=combat.tick(108.2)
+                    feedback=[body for mid,body in replies if mid==0x11eb]
+                    self.assertEqual([body[29] for body in feedback],[] if expected is None else [expected])
+                    self.assertEqual(bots.vitals[rescuer].current,{None:1000,2:800,1:0}[expected])
+                    self.assertEqual(combat.tick(108.3),[])
 
     def test_ai_throws_one_smoke_before_reviving_and_smoke_blocks_sight(self):
         game, bots, squads, ai, _ = setup()

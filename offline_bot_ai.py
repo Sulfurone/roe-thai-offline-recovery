@@ -12,7 +12,7 @@ import struct
 import time
 
 from offline_bots import MOTION_FLOAT, MOTION_STAND, MOTION_SWIM, PEER_TICK_MS, peer_clock, peer_locomotion
-from offline_combat import death_packet,hit_feedback
+from offline_combat import CROUCH_MAX_HEIGHT,death_packet,hit_feedback
 from offline_peer_messages import ACTOR_DOWNED, ACTOR_RESCUE, actor_status, peer_equipment, peer_facing, peer_fire
 from offline_armour import absorb_bullet,local_region
 from offline_bot_driving import BotDriving, DRIVE_MIN_DISTANCE
@@ -611,10 +611,9 @@ class BotAI:
                                 current=g.vitals.current,original_damage_formula=False))
         return replies
 
-    def actor_impact(self, origin, aim, point):
-        # Intersect the shot ray with a coarse vertical body. Moving
-        # along the ray is not a dodge; moving clear of it can be. Original
-        # pose-dependent capsules, armor and hit parts remain separate work.
+    def actor_impact(self, origin, aim, point, *, target_uid=None):
+        # Intersect the shot ray with a coarse vertical body.
+        body_top=CROUCH_MAX_HEIGHT if target_uid is not None and self.bots.is_crouching(target_uid) else 180
         delta=tuple(b-a for a,b in zip(origin,aim))
         length=math.sqrt(sum(v*v for v in delta))
         if length<1:return None
@@ -622,7 +621,7 @@ class BotAI:
         xy=delta[0]**2+delta[1]**2
         t=max(0,min(1,sum((point[i]-origin[i])*delta[i] for i in (0,1))/xy)) if xy else 0
         impact=tuple(a+t*d for a,d in zip(origin,delta))
-        if (math.dist(impact[:2],point[:2])>55 or not point[2]-20<=impact[2]<=point[2]+180
+        if (math.dist(impact[:2],point[:2])>55 or not point[2]-20<=impact[2]<=point[2]+body_top
                 or not self.smoke_clear(origin,impact,close_smoke=True)
                 or not self.visibility.clear(origin,impact)):return None
         return impact
@@ -872,7 +871,7 @@ class BotAI:
             brain.magazine -= 1
             brain.rival_at = now + self.RIVAL_INTERVAL
             self.hear_shot(origin,now,shooter=uid)
-            if self.actor_impact(origin, aim, feet) is not None:
+            if self.actor_impact(origin, aim, feet,target_uid=victim) is not None:
                 replies.extend(self.damage_rival(uid, victim, brain.weapon))
         return replies
 
@@ -1490,7 +1489,8 @@ class BotAI:
                 brain.rival_at = now + self.RIVAL_INTERVAL
             # Aim is locked during reaction time: lateral movement can dodge
             # this approximation, rather than granting unavoidable hits.
-            impact = self.player_impact(origin, aim) if is_player else self.actor_impact(origin, aim, feet)
+            impact = (self.player_impact(origin,aim) if is_player else
+                      self.actor_impact(origin,aim,feet,target_uid=brain.opponent))
             hit=impact is not None
             self.events.append(dict(action='bot_fire',uid=uid,magazine=brain.magazine,hit=hit))
             if hit:
