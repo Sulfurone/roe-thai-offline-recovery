@@ -613,6 +613,14 @@ class OfflineGameplay:
         config=getattr(self,'map_vehicle_config',self.vehicle_config)
         return not self.seated or config in LAND_VEHICLES
 
+    def seat_allows_weapon_fire(self):
+        if self.opening_glider is not None and self.opening_glider.seated:
+            return False
+        if not self.seated:
+            return True
+        vehicle=LAND_VEHICLES.get(getattr(self,'map_vehicle_config',self.vehicle_config))
+        return vehicle is not None and 1<=self.seat<=vehicle.seats and self.seat!=2
+
     def quick_ping_point(self,body):
         if not self.actor_ready or not self.vitals.current or not self.valid_length(body,QUICK_PING_RAY.size):
             return None
@@ -797,7 +805,7 @@ class OfflineGameplay:
             # TCP already deduplicates transport retransmissions. Identical
             # stationary shots must each consume a round.
             coords = struct.unpack_from('>6f',body)
-            if (body[28] != 0 or not all(math.isfinite(x) for x in coords)
+            if (not self.seat_allows_weapon_fire() or body[28] != 0 or not all(math.isfinite(x) for x in coords)
                     or sum((a-b)**2 for a,b in zip(coords[:3],coords[3:]))<1e-12):
                 return []
             if self.magazine>0:self.pending_reload=None

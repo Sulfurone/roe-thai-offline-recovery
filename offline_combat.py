@@ -175,7 +175,7 @@ class BotCombat:
         self.shot_check=None
         # Observe after the gameplay handler: only a genuinely consumed round
         # authorizes a collision. Stop, empty, malformed and fake shots do not.
-        if (not g.actor_ready or g.seated or not g.vitals.current
+        if (not g.actor_ready or not g.seat_allows_weapon_fire() or not g.vitals.current
                 or previous_magazine<=0 or g.magazine!=previous_magazine-1
                 or len(body) not in (29,37) or body[28]!=0):return False
         item=g.inventory.items.get((1,g.selected_slot)) if g.inventory else None
@@ -183,14 +183,15 @@ class BotCombat:
         coords=struct.unpack_from('>6f',body)
         if any(not math.isfinite(v) or abs(v)>=2000000 for v in coords):return False
         origin,aim=tuple(coords[:3]),tuple(coords[3:])
-        if math.dist(origin,g.player_position)>500 or math.dist(origin,aim)<1:return False
+        anchor=g.vehicle_position if g.seated else g.player_position
+        if math.dist(origin,anchor)>500 or math.dist(origin,aim)<1:return False
         serial=struct.unpack_from('>I',body,24)[0]
         # Delayed reports and the fallback must use the pose this shot saw,
         # even if the rescue ends before the server resolves the hit.
         crouched=frozenset(uid for uid,_ in self.bots.active_actors() if self.bots.is_crouching(uid))
         shot=Shot(now,origin,aim,item.template,serial,crouched_targets=crouched)
         if self.visibility is not None:
-            fallback_aim=self.fallback_aim(shot)
+            fallback_aim=shot.aim if g.seated else self.fallback_aim(shot)
             shot.fallback,reason=self.ray_hit(shot,now,fallback_aim)
             if self.scene_damage is not None:
                 shot.scene=self.scene_damage.trace(origin,fallback_aim,MUZZLE_VELOCITIES[shot.weapon],
@@ -229,7 +230,7 @@ class BotCombat:
         self.tick_events=[]
         if self.visibility is not None:self.record_positions(now)
         self.shots=deque((s for s in self.shots if 0<=now-s.time<=self.WINDOW),maxlen=64)
-        if not self.game.vitals.current or self.game.seated:return []
+        if not self.game.vitals.current:return []
         replies=[]
         for shot in tuple(self.shots):
             if (shot.scene is not None and not shot.scene_applied
@@ -267,7 +268,7 @@ class BotCombat:
         h=character_hit(body)
         if h is None:return reject('invalid_report')
         g=self.game
-        if not g.actor_ready or g.seated or not g.vitals.current:return reject('player_not_active',h.target_uid)
+        if not g.actor_ready or not g.vitals.current:return reject('player_not_active',h.target_uid)
         if h.sequence in self.seen:return reject('duplicate',h.target_uid)
         actor=self.bots.actors.get(h.target_uid)
         hp=self.bots.vitals.get(h.target_uid)
