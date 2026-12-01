@@ -309,7 +309,7 @@ class CombatTests(unittest.TestCase):
             self.assertEqual(combat.handle(hit_body(),100.1),[])
             self.assertEqual(bots.vitals[uid].current,2*BotCombat.DAMAGE)
 
-    def test_land_vehicle_driver_and_rear_seats_can_fire_but_front_passenger_cannot(self):
+    def test_land_vehicle_passengers_can_fire_but_driver_cannot(self):
         for seat in (1,2,3,4):
             for native_hit in (True,False):
                 with self.subTest(seat=seat,native_hit=native_hit):
@@ -322,21 +322,21 @@ class CombatTests(unittest.TestCase):
                     control.handle(0x6547,struct.pack('>I',seat))
                     self.assertEqual((game.seated,game.seat),(True,seat))
                     combat.visibility=StaticVisibility(FlatTerrain(),[])
-                    self.assertEqual(shoot(game,combat),seat!=2)
-                    self.assertEqual(game.magazine,30 if seat==2 else 29)
+                    self.assertEqual(shoot(game,combat),seat!=1)
+                    self.assertEqual(game.magazine,30 if seat==1 else 29)
                     if native_hit:
                         replies=combat.handle(hit_body(),100.05)
                     else:
                         replies=combat.tick(100.25)
-                    self.assertEqual([mid for mid,_ in replies],[] if seat==2 else [0x1069,0x11eb])
-                    self.assertEqual(bots.vitals[uid].current,BotCombat.DAMAGE*(2 if seat==2 else 1))
+                    self.assertEqual([mid for mid,_ in replies],[] if seat==1 else [0x1069,0x11eb])
+                    self.assertEqual(bots.vitals[uid].current,BotCombat.DAMAGE*(2 if seat==1 else 1))
 
     def test_seat_change_after_firing_does_not_discard_a_round_already_in_flight(self):
         game,bots,combat,uid=fixture()
         game.vehicle_position=game.player_position
         game.board(4,now=100)
         self.assertTrue(shoot(game,combat))
-        game.handle(0x6547,struct.pack('>I',2))
+        game.handle(0x6547,struct.pack('>I',1))
         self.assertFalse(shoot(game,combat,now=100.05,serial=1))
         self.assertEqual([mid for mid,_ in combat.handle(hit_body(),100.1)],[0x1069,0x11eb])
         self.assertEqual(bots.vitals[uid].current,BotCombat.DAMAGE)

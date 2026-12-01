@@ -619,7 +619,7 @@ class OfflineGameplay:
         if not self.seated:
             return True
         vehicle=LAND_VEHICLES.get(getattr(self,'map_vehicle_config',self.vehicle_config))
-        return vehicle is not None and 1<=self.seat<=vehicle.seats and self.seat!=2
+        return vehicle is not None and 2<=self.seat<=vehicle.seats
 
     def quick_ping_point(self,body):
         if not self.actor_ready or not self.vitals.current or not self.valid_length(body,QUICK_PING_RAY.size):
