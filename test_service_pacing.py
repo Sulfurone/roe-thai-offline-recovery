@@ -92,6 +92,20 @@ class ServicePacingTests(unittest.TestCase):
             log.close()
         self.assertEqual([row['sequence'] for row in records],[1,2])
 
+    def test_quiet_launcher_keeps_file_diagnostics_after_stdout_disconnects(self):
+        from service_log import ServiceLog
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'server.jsonl'
+            with patch('service_log.print',side_effect=BrokenPipeError,create=True) as output:
+                log=ServiceLog(path,verbose_console=False)
+                for event in ('bot_ai','listening','connection_ended'):
+                    log.emit(dict(event=event))
+                log.close()
+            output.assert_called_once()
+            self.assertEqual(json.loads(output.call_args.args[0])['event'],'listening')
+            self.assertEqual([json.loads(line)['event'] for line in path.read_text().splitlines()],
+                             ['bot_ai','listening','connection_ended'])
+
     def test_cadence_coalesces_missed_work_and_does_not_follow_packet_rate(self):
         cadence = ServiceCadence()
         calls = sum(cadence.due('population', i / 10000) for i in range(10000))

@@ -117,6 +117,23 @@ class BotModeTests(unittest.TestCase):
             ai.offscreen_zone(100+tick*.06)
         self.assertTrue(all(actor['position'][0]>120300 for actor in bots.actors.values()))
 
+    def test_distant_motion_limits_bursts_without_skipping_actors(self):
+        from test_bot_squads import setup as squad_setup
+        game,bots,_,ai,_=squad_setup(63)
+        bots.keep_loaded=True
+        ai.detailed=set()
+        actors=tuple(bots.active_actors())
+        for uid,actor in actors:
+            actor.update(position=(180500,120000,6505),ground_wire_position=(180000,120000,6505),
+                         distant_motion_at=100)
+        sent=[]
+        for step in range(math.ceil(len(actors)/ai.DISTANT_MOTION_BATCH)):
+            ai.previous_tick=100+step*.05
+            batch=ai.sync_distant_motion(actors,ai.previous_tick)
+            self.assertLessEqual(len(batch),ai.DISTANT_MOTION_BATCH)
+            sent.extend(struct.unpack_from('>Q',body)[0] for _,body in batch)
+        self.assertCountEqual(sent,[uid for uid,_ in actors])
+
     def test_shared_circle_route_goes_around_a_water_barrier(self):
         # A direct path to the circle crosses water; the north end is dry.
         class Barrier:

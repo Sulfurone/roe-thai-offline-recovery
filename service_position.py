@@ -33,3 +33,42 @@ class BufferedPositionFeed:
     def close(self):
         self.stopped.set()
         self.thread.join(timeout=.5)
+
+
+class ClientExitStatus:
+    """Query the process identified by the local coordinate feed."""
+
+    def __init__(self):
+        import _winapi
+
+        self.api = _winapi
+        self.pid = self.handle = None
+
+    def attach(self, pid):
+        if not pid or self.pid == pid:
+            return
+        self.close()
+        self.pid = pid
+        try:
+            access = 0x1000 | self.api.SYNCHRONIZE  # PROCESS_QUERY_LIMITED_INFORMATION
+            self.handle = self.api.OpenProcess(access, False, pid)
+        except OSError:
+            pass
+
+    def take(self, timeout_ms=0):
+        if self.handle is None:
+            return None
+        try:
+            if self.api.WaitForSingleObject(self.handle, timeout_ms) != self.api.WAIT_OBJECT_0:
+                return None
+            code = self.api.GetExitCodeProcess(self.handle)
+        except OSError:
+            self.close()
+            return None
+        self.close()
+        return dict(client_pid=self.pid, exit_code=code, exit_code_hex=f'0x{code:08X}')
+
+    def close(self):
+        if self.handle is not None:
+            self.api.CloseHandle(self.handle)
+            self.handle = None

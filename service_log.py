@@ -6,11 +6,15 @@ import time
 
 TRANSPORT_EVENTS = {'received', 'application_message', 'sent', 'self_position_updated',
                     'actor_motion_ack_sent', 'bot_ai_response_sent'}
+LAUNCHER_EVENTS = {'listening','launcher_control_started','shell_launch_requested',
+                   'handshake_challenge_verified','native_lobby_start_requested',
+                   'client_closed','client_process_exit','connection_ended','finished'}
 FLUSH_INTERVAL=.25
 
 class ServiceLog:
-    def __init__(self, path):
+    def __init__(self, path, *, verbose_console=True):
         self.path = path
+        self.verbose_console = verbose_console
         self.pending = queue.Queue(maxsize=8192)
         self.error = None
         self.dropped = 0
@@ -31,6 +35,7 @@ class ServiceLog:
         try:
             with self.path.open('w', encoding='utf8') as output:
                 flush_at=time.monotonic()+FLUSH_INTERVAL
+                console_open=True
                 while True:
                     try:
                         record = self.pending.get(timeout=max(0,flush_at-time.monotonic()))
@@ -42,8 +47,13 @@ class ServiceLog:
                         return
                     encoded = json.dumps(record)
                     output.write(encoded + '\n')
-                    if record['event'] not in TRANSPORT_EVENTS:
-                        print(encoded, flush=True)
+                    event=record['event']
+                    if (console_open and (event in LAUNCHER_EVENTS or event.endswith(('_error','_failed'))
+                                         or self.verbose_console and event not in TRANSPORT_EVENTS)):
+                        try:
+                            print(encoded, flush=True)
+                        except OSError:
+                            console_open=False
                     if time.monotonic()>=flush_at:
                         output.flush()
                         flush_at=time.monotonic()+FLUSH_INTERVAL

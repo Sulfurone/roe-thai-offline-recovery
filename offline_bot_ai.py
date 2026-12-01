@@ -145,6 +145,7 @@ class BotAI:
     REMOTE_ZONE_SLICE_SECONDS=.007
     REMOTE_ZONE_BATCH=16
     VEHICLE_SLICE_SECONDS=.006
+    DISTANT_MOTION_BATCH=4
     DETAIL_RANGE=17000
     DETAIL_LIMIT=8
     MOTION_LEAD_TICKS=6
@@ -214,6 +215,7 @@ class BotAI:
         self.actor_updates = {}
         self.zone_update_at = 0.
         self.zone_driver_cursor = 0
+        self.distant_motion_cursor = 0
         self.zone_navigation = (ZoneNavigation(population.terrain) if bots.keep_loaded
                                 and getattr(population.terrain,'width',0) else None)
         self.detailed = None
@@ -1314,7 +1316,13 @@ class BotAI:
 
     def sync_distant_motion(self, actors, now):
         replies=[]
-        for uid,actor in actors:
+        if not actors:
+            return replies
+        start_index=self.distant_motion_cursor%len(actors)
+        for uid,actor in actors[start_index:]+actors[:start_index]:
+            if len(replies)>=self.DISTANT_MOTION_BATCH:
+                break
+            self.distant_motion_cursor+=1
             if (uid in self.detailed or actor.get('airborne') or actor.get('vehicle_config')
                     or not self.bots.vitals[uid].current):
                 continue

@@ -60,6 +60,7 @@ COPY = {
     'connected': ('游戏已连接', 'Game connected'),
     'disconnected': ('游戏已断开', 'Game disconnected'),
     'connection_ended': ('游戏连接已结束 · {reason}', 'Game connection ended · {reason}'),
+    'client_exit_code': ('游戏客户端退出 · {code}', 'Game client exited · {code}'),
     'stopping': ('正在停止', 'Stopping'),
     'stop_requested': ('已请求停止服务。若游戏窗口仍开着，请在游戏中退出。', 'Stop requested. If the game is still open, exit from its window.'),
     'check_failed': ('校验失败', 'Verification failed'),
@@ -584,6 +585,8 @@ class ServerWindow:
                 self.set_status('disconnected')
         if event == 'connection_ended':
             self.write(self.copy('connection_ended',reason=entry.get('reason', '')))
+        if event == 'client_process_exit' and entry.get('exit_code'):
+            self.write(self.copy('client_exit_code',code=entry.get('exit_code_hex', '')), error=True)
         if event.endswith(('_error', '_failed')):
             self.write(f"{event} · {entry.get('reason') or entry.get('error') or ''}", error=True)
 

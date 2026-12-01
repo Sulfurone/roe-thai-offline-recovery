@@ -16,6 +16,7 @@ import subprocess
 import sys
 from threading import Event, Thread
 import time
+import traceback
 import webbrowser
 from tpdu import FrameReader, FrameWriter, auth_info, decrypt, encrypt, frame
 from thai_profile import LocalCharacter, empty_world, save_submission, world_record
@@ -45,12 +46,12 @@ from offline_posture import posture_speed_delta,CROUCH_CM_PER_SECOND,PRONE_CM_PE
 from self_position import PositionInstallation,recover_previous
 from service_pacing import LandingTraffic, ServiceCadence
 from service_log import ServiceLog, CaptureFile
-from service_position import BufferedPositionFeed
+from service_position import BufferedPositionFeed, ClientExitStatus
 from service_mailbox import BufferedMailbox
 from offline_lobby import MATCH_CANCELLED, NativeLobby, world_with_wardrobe
 
 
-WORLD_SEND_BATCH = 12
+WORLD_SEND_BATCH = 8
 
 
 def watch_launcher_input(stop_requested):
@@ -643,8 +644,8 @@ def main():
     stamp = datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f')
     folder = root / 'recovery' / 'logs' / ('handshake-' + stamp)
     folder.mkdir(parents=True)
-    log = ServiceLog(folder / 'server.jsonl')
     trace_transport=args.trace_transport or not args.launch
+    log = ServiceLog(folder / 'server.jsonl', verbose_console=trace_transport)
     def emit(event, **fields):
         record = {'time': datetime.datetime.now().astimezone().isoformat(), 'event': event, **fields}
         log.emit(record)
@@ -678,13 +679,16 @@ def main():
         listener.settimeout(1)
         emit('listening', address=f'127.0.0.1:{args.port}',
              key_status='Unverified test session key')
-        observer=None
+        observer=client_process=None
         if args.self_position_observer:
             recover_previous(game_client,root/'recovery/private/self-position')
             observer=resources.enter_context(PositionInstallation(game_client,
                 root/'recovery/private/self-position'/('session-'+stamp)))
             observer.feed = BufferedPositionFeed(observer.feed)
             resources.callback(observer.feed.close)
+            if args.launch and os.name=='nt':
+                client_process=ClientExitStatus()
+                resources.callback(client_process.close)
             emit('self_position_observer_prepared',output=str(observer.output),
                  scope='Local self-memory reads only; original DataEngine exports forwarded')
         control = ControlHub() if args.control_ui_port is not None or local_menu else None
@@ -743,6 +747,8 @@ def main():
                 reader = FrameReader(connection)
                 writer = FrameWriter(connection)
                 work_counts=dict(packets=0,population=0,control=0,position=0,ai_packets=0)
+                max_ai_batch=max_world_batch=0
+                last_message_id=None
                 work_started=time.monotonic()
                 max_loop_seconds=max_background_seconds=max_dispatch_seconds=0.
                 phase_max=dict(position=0.,control=0.,population=0.,landing_loot=0.,world_send=0.,ai=0.,ai_send=0.)
@@ -1133,15 +1139,19 @@ def main():
                             incoming = reader.pending or bool(select.select([connection], [], [], 0)[0])
                             world_turn = cadence.background_ready(incoming, loop_started)
                         if cadence.due('statistics'):
+                            if client_process is not None and (exited:=client_process.take()) is not None:
+                                emit('client_process_exit',**exited)
                             emit('service_loop_statistics',elapsed_seconds=round(loop_started-work_started,3),
                                  max_loop_ms=round(max_loop_seconds*1000,3),
                                  max_background_ms=round(max_background_seconds*1000,3),
                                  max_dispatch_ms=round(max_dispatch_seconds*1000,3),
                                  pending_send_bytes=writer.size,
+                                 max_ai_batch=max_ai_batch,max_world_batch=max_world_batch,
                                  dropped_diagnostics=log.dropped,
                                  dropped_capture_blocks=received_raw.dropped+application_raw.dropped,
                                  phases_ms={k:round(v*1000,3) for k,v in phase_max.items()},**work_counts)
                             max_loop_seconds=max_background_seconds=max_dispatch_seconds=0.
+                            max_ai_batch=max_world_batch=0
                             phase_max=dict.fromkeys(phase_max,0.)
                         if (observer is not None and gameplay is not None and loaded_pushes_sent
                                 and cadence.due('position')):
@@ -1150,6 +1160,8 @@ def main():
                             gameplay.require_self_position_for_drop=True
                             current_position=observer.feed.take()
                             if current_position is not None and gameplay.accept_self_position(current_position):
+                                if client_process is not None:
+                                    client_process.attach(observer.feed.pid)
                                 if time.monotonic()-getattr(observer,'last_report',0)>=1:
                                     emit('self_position_updated',position=current_position,
                                          sequence=observer.feed.sequence,client_pid=observer.feed.pid)
@@ -1240,6 +1252,7 @@ def main():
                             phase_started=time.monotonic()
                             send_application_batch(writer,replies,key)
                             work_counts['ai_packets']+=len(replies)
+                            max_ai_batch=max(max_ai_batch,len(replies))
                             if trace_transport:
                                 for response_id,response_body in replies:
                                     emit('bot_ai_response_sent',message_id=response_id,body_bytes=len(response_body))
@@ -1271,7 +1284,8 @@ def main():
                             else:
                                 replies = [pending_world.popleft() for _ in range(min(WORLD_SEND_BATCH,len(pending_world)))]
                             send_application_batch(writer,replies,key)
-                            if not pending_world:
+                            max_world_batch=max(max_world_batch,len(replies))
+                            if not pending_world and world_batch_total:
                                 emit('world_population_sent',messages=world_batch_total,
                                      actor_position=gameplay.player_position,cells=len(population.visited),
                                      ground_items=len(gameplay.ground_loot.stacks),vehicles=population.auto_vehicles,
@@ -1406,6 +1420,7 @@ def main():
                             application = plain[encrypted_length:]
                             application_raw.write(application)
                             message_id = struct.unpack_from('>H', application, 4)[0] if len(application) >= 6 else None
+                            last_message_id=message_id
                             request_body = application[26:]
                             if trace_transport or message_id not in (0x29,0x2a,0x2f,0x3783,0x6549):
                                 emit('application_message', bytes=len(application), message_id=message_id)
@@ -1885,14 +1900,21 @@ def main():
                         max_loop_seconds=max(max_loop_seconds,time.monotonic()-loop_started)
                         max_dispatch_seconds=max(max_dispatch_seconds,time.monotonic()-dispatch_started)
                 except (EOFError, OSError, ValueError) as error:
-                    emit('connection_ended', state=state, reason=str(error))
+                    emit('connection_ended', state=state, reason=str(error),error_type=type(error).__name__,
+                         windows_error=getattr(error,'winerror',None),last_message_id=last_message_id)
+                    if client_process is not None and (exited:=client_process.take(500)) is not None:
+                        emit('client_process_exit',**exited)
+                except Exception as error:
+                    emit('service_error',state=state,reason=str(error),last_message_id=last_message_id,
+                         traceback=traceback.format_exc())
+                    raise
                 if control is not None:
                     control.disconnect()
                     if mailbox is not None:
                         mailbox.publish(control.snapshot())
                 if args.single_session and state=='transport_ready':
                     break
-        emit('finished', connections=number)
+        emit('finished',connections=number,launcher_stop_requested=stop_requested.is_set())
 
 
 if __name__ == '__main__':

@@ -1,5 +1,6 @@
 """Exercise the desktop launcher's real standard-input lifetime argument."""
 import json
+import os
 from pathlib import Path
 import queue
 import socket
@@ -10,9 +11,26 @@ from threading import Thread
 import unittest
 
 from tpdu import frame,read_frame
+from service_position import ClientExitStatus
 
 
 class LauncherLifetimeTests(unittest.TestCase):
+    @unittest.skipUnless(os.name=='nt','Windows process exit status')
+    def test_observed_client_exit_code_is_reported_once(self):
+        status=ClientExitStatus()
+        with subprocess.Popen([sys.executable,'-c','import sys; sys.stdin.read(); sys.exit(23)'],
+                              stdin=subprocess.PIPE) as process:
+            try:
+                status.attach(process.pid)
+                self.assertIsNone(status.take())
+                process.stdin.close()
+                self.assertEqual(status.take(3000),dict(client_pid=process.pid,exit_code=23,
+                                                       exit_code_hex='0x00000017'))
+                self.assertIsNone(status.take())
+            finally:
+                status.close()
+                process.stdin.close()
+
     def test_pipe_close_stops_an_idle_listener(self):
         self.check_pipe_lifetime(connected=False)
 
