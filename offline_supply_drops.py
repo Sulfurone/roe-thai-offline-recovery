@@ -1,4 +1,4 @@
-"""Scheduled Thai supply flybys and searchable ground supplies."""
+"""Scheduled Thai balloon drops and searchable ground supplies."""
 from dataclasses import dataclass
 import math
 import random
@@ -6,61 +6,44 @@ import struct
 
 from offline_gameplay import TYPED_VEHICLE_UID
 from offline_items import SPAWNABLE_EXTRA_ITEMS
-from offline_motion import aircraft_spawn_heading
 from offline_weapons import AIRDROP_ONLY_WEAPONS, WEAPONS
 
 AIRDROP_BALLOON = 1
+AIRDROP_CONFIG = 501
 BALLOON_AWAY = 5
 BALLOON_HEALTH = 20000
 
 
-def supply_vehicle(template, uid, position, config=4, *, state=0):
+def supply_crate(template, uid, position, *, landed=False):
     if len(template)<16:
-        raise ValueError('Invalid Thai supply aircraft fixture')
+        raise ValueError('Invalid Thai supply crate fixture')
     name_size = struct.unpack_from('>I',template,8)[0]
     start = 12+name_size
     if not 1<=name_size<=128 or len(template)<start+41 or template[start-1]!=0:
-        raise ValueError('Invalid Thai supply aircraft fixture')
+        raise ValueError('Invalid Thai supply crate fixture')
     if struct.unpack_from('>I',template,start)[0]!=4:
-        raise ValueError('Supply flyby requires a config-4 aircraft fixture')
+        raise ValueError('Supply crate requires a config-4 vehicle fixture')
     body = bytearray(template)
     struct.pack_into('>Q',body,0,uid)
-    struct.pack_into('>II',body,start,config,state)
+    struct.pack_into('>II',body,start,AIRDROP_CONFIG,int(landed))
     struct.pack_into('>I3i',body,start+8,100,*position)
     return bytes(body)
 
 
 @dataclass
-class SupplyFlight:
+class IncomingSupply:
     number: int
     started: float
     landing: tuple
-    start: tuple
-    end: tuple
-    next_move: float
-    aircraft_visible: bool = True
     cargo_visible: bool = False
 
     @property
-    def aircraft(self):
-        return TYPED_VEHICLE_UID+0x6000+4*self.number
-
-    @property
     def airborne_cargo(self):
-        return self.aircraft+1
+        return TYPED_VEHICLE_UID+0x6001+4*self.number
 
     @property
     def landed_cargo(self):
-        return self.aircraft+2
-
-    def position_at(self, elapsed, duration):
-        fraction = min(1., elapsed/duration)
-        return tuple(round(a+(b-a)*fraction) for a,b in zip(self.start,self.end))
-
-    def movement(self, message, position, speed):
-        length = math.dist(self.start,self.end)
-        direction = tuple((b-a)/length for a,b in zip(self.start,self.end))
-        return message,struct.pack('>Q3iB3fI',self.aircraft,*position,0,*direction,speed)
+        return self.airborne_cargo+1
 
 
 @dataclass
@@ -72,20 +55,19 @@ class LandedSupply:
 
 class SupplyDrops:
     SCHEDULE = (120,420,660)
-    FLY_SECONDS = 12.
+    RELEASE_SECONDS = 6.
     LAND_SECONDS = 19.
     LIFETIME = 300.
-    SPEED = 4500
     HEIGHT = 14000
 
-    def __init__(self, game, zones, parcels, aircraft_template, seed, visibility=None):
-        supply_vehicle(aircraft_template,TYPED_VEHICLE_UID,(0,0,0))
+    def __init__(self, game, zones, parcels, vehicle_template, seed, visibility=None):
+        supply_crate(vehicle_template,TYPED_VEHICLE_UID,(0,0,0))
         self.game, self.zones, self.parcels = game,zones,parcels
         self.terrain, self.visibility = zones.terrain,visibility
-        self.template = aircraft_template
+        self.template = vehicle_template
         self.rng = random.Random(f'{seed}:supply-drops')
         self.index = 0
-        self.flight = None
+        self.incoming = None
         self.landed = {}
         self.next_attempt = 0.
         self.last_event = None
@@ -131,9 +113,9 @@ class SupplyDrops:
             (template,SPAWNABLE_EXTRA_ITEMS[template].kind,count,0) for template,count in extras]
 
     def status(self, now):
-        if self.flight is not None:
-            flight = self.flight
-            return ('incoming',*flight.landing[:2],max(0,math.ceil(self.LAND_SECONDS-now+flight.started)))
+        if self.incoming is not None:
+            drop = self.incoming
+            return ('incoming',*drop.landing[:2],max(0,math.ceil(self.LAND_SECONDS-now+drop.started)))
         if self.landed:
             positions=(self.parcels.parcels[drop.parcel][0] for drop in self.landed.values())
             closest=min(positions,key=lambda position:math.dist(position,self.game.player_position))
@@ -148,38 +130,32 @@ class SupplyDrops:
             if now>=drop.expires or not items:
                 replies.append(self.parcels.remove_airdrop(uid))
                 del self.landed[uid]
-        flight = self.flight
-        if flight is not None:
-            elapsed = now-flight.started
-            if elapsed>=self.FLY_SECONDS and flight.aircraft_visible:
-                replies.append((0x654c,struct.pack('>Q',flight.aircraft)))
-                flight.aircraft_visible = False
+        drop = self.incoming
+        if drop is not None:
+            elapsed = now-drop.started
             if elapsed>=self.LAND_SECONDS:
                 # A new entity starts with the ground pose and transform. Reusing
                 # the falling entity's UID can leave its client-simulated position.
-                if flight.cargo_visible:
-                    replies.append((0x654c,struct.pack('>Q',flight.airborne_cargo)))
-                uid=flight.landed_cargo
-                entity=self.parcels.add_airdrop(uid,flight.landing,self.loot())
+                if drop.cargo_visible:
+                    replies.append((0x654c,struct.pack('>Q',drop.airborne_cargo)))
+                uid=drop.landed_cargo
+                entity=self.parcels.add_airdrop(uid,drop.landing,self.loot())
                 if entity is not None:
-                    self.landed[uid]=LandedSupply(flight.landing,now+self.LIFETIME,entity)
+                    self.landed[uid]=LandedSupply(drop.landing,now+self.LIFETIME,entity)
                     # The Thai equipment update targets the Balloon mount in
                     # config 501. Away plays AirdropFlyAway and its smoke effect.
                     away=struct.pack('>Q6I',uid,0,0,AIRDROP_BALLOON,BALLOON_AWAY,BALLOON_HEALTH,0)
-                    replies.extend(((0x654b,supply_vehicle(self.template,uid,flight.landing,config=501,state=1)),
+                    replies.extend(((0x654b,supply_crate(self.template,uid,drop.landing,landed=True)),
                                     (0x6571,struct.pack('>QI',uid,entity)),(0x6546,away)))
-                    self.last_event=dict(action='landed',number=flight.number,position=flight.landing,entity=entity)
-                self.flight = None
+                    self.last_event=dict(action='landed',number=drop.number,position=drop.landing,entity=entity)
+                self.incoming = None
                 return replies
-            if elapsed>=self.FLY_SECONDS/2 and not flight.cargo_visible:
-                position = (*flight.landing[:2],flight.start[2])
-                replies.append((0x654b,supply_vehicle(self.template,flight.airborne_cargo,position,config=501)))
-                flight.cargo_visible = True
-                self.last_event = dict(action='released',number=flight.number,position=position)
-            if flight.aircraft_visible and now>=flight.next_move:
-                flight.next_move = now+.25
-                target = flight.position_at(elapsed+.5,self.FLY_SECONDS)
-                replies.append(flight.movement(0x6563,target,self.SPEED))
+            if elapsed>=self.RELEASE_SECONDS and not drop.cargo_visible:
+                x,y,z = drop.landing
+                position = (x,y,z+self.HEIGHT)
+                replies.append((0x654b,supply_crate(self.template,drop.airborne_cargo,position)))
+                drop.cargo_visible = True
+                self.last_event = dict(action='released',number=drop.number,position=position)
             return replies
 
         started = self.zones.started
@@ -191,14 +167,9 @@ class SupplyDrops:
             self.next_attempt = now+5
             return replies
         self.index += 1
-        angle = self.rng.uniform(0,math.tau)
-        half = self.FLY_SECONDS*self.SPEED/2
-        dx,dy = round(math.cos(angle)*half),round(math.sin(angle)*half)
         x,y,z = position
-        start,end = (x-dx,y-dy,z+self.HEIGHT),(x+dx,y+dy,z+self.HEIGHT)
-        flight = self.flight = SupplyFlight(self.index,now,position,start,end,now+.25)
-        self.last_event = dict(action='incoming',number=flight.number,position=position)
-        aircraft = aircraft_spawn_heading(supply_vehicle(self.template,flight.aircraft,start),end)
-        notice = struct.pack('>3iB',x,y,start[2],0)+bytes(13)
-        return replies+[(0x4a6,notice),
-                        (0x654b,aircraft),flight.movement(0x6564,start,self.SPEED)]
+        self.incoming = IncomingSupply(self.index,now,position)
+        self.last_event = dict(action='incoming',number=self.index,position=position)
+        # Only the opening aircraft owns the SimpleAero launch state.
+        notice = struct.pack('>3iB',x,y,z+self.HEIGHT,0)+bytes(13)
+        return replies+[(0x4a6,notice)]

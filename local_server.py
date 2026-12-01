@@ -36,7 +36,7 @@ from offline_combat import BotCombat
 from offline_bullet_cover import BulletCover
 from offline_bot_ai import BotAI
 from offline_bot_parcels import BotParcels,WorldParcels
-from offline_supply_drops import SupplyDrops,supply_vehicle
+from offline_supply_drops import SupplyDrops,supply_crate
 from offline_vehicles import LAND_VEHICLES
 from offline_blast import BlastCombat
 from offline_visibility import StaticVisibility
@@ -613,7 +613,7 @@ def main():
                 if len(candidate)<16 or len(candidate)>65536:
                     continue
                 try:
-                    supply_vehicle(candidate,TYPED_VEHICLE_UID,(0,0,0))
+                    supply_crate(candidate,TYPED_VEHICLE_UID,(0,0,0))
                 except ValueError:
                     continue
                 supply_template=candidate
@@ -621,7 +621,7 @@ def main():
             if supply_template is None:
                 raise ValueError('Expected a config-4 aircraft spawn fixture')
         except (OSError,ValueError) as error:
-            parser.error(f'Cannot prepare supply aircraft: {error}')
+            parser.error(f'Cannot prepare supply crate: {error}')
     player_push_specs = []
     for spec in args.push_after_player_ready:
         message, separator, path = spec.partition(':')

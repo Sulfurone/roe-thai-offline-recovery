@@ -96,10 +96,11 @@ def main():
         if message==0x6546:
             codec.invoke(0x12885e0,0,[codec.ROOT_OBJECT+6])
             assert away_effects==[3] and uc.mem_read(balloon+0x53d,1)==b'\1'
-    if [row['config'] for row in factory]!=[4,501,501] or any(row['hp']!=100 for row in factory):
+    if [row['config'] for row in factory]!=[501,501] or any(row['hp']!=100 for row in factory):
         raise ValueError(f'Unexpected original spawn arguments: {factory}')
-    if factory[-1]['state']!=1 or factory[-1]['position']!=position:
-        raise ValueError(f'Original landed cargo arguments differ: {factory[-1]}')
+    if ([row['state'] for row in factory]!=[0,1]
+            or [row['position'] for row in factory]!=[(*position[:2],position[2]+drops.HEIGHT),position]):
+        raise ValueError(f'Original airborne and landed cargo arguments differ: {factory}')
     print(json.dumps(dict(fully_decoded=[hex(message) for message,_ in packets],factory=factory,
                           native_away_effect=away_effects),indent=2))
 
