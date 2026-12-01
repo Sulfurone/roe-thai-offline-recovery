@@ -196,6 +196,37 @@ class SquadTests(unittest.TestCase):
         self.assertNotIn('vehicle_config',bots.actors[uid])
         self.assertEqual(ai.driving.events[0]['reason'],'blocked')
 
+    def test_driver_parks_after_steering_across_the_azimuth_boundary(self):
+        for side in (-1, 1):
+            with self.subTest(side=side):
+                _, bots, _, ai, population = setup()
+                uid = bots.FIRST_UID
+                control = population.control
+                control.vehicle_template = jeep_template()
+                x, y, z = bots.actors[uid]['position']
+                control.spawn_vehicle((x, y, z))
+                car_uid, car = next(iter(control.vehicles.items()))
+                driving = ai.driving
+                self.assertTrue(driving.board(uid, car, (x-8000, y+side*800, z), 100))
+                trip = driving.trips[uid]
+                trip.retarget((x-8000, y-side*3600, z), 100.1)
+                driving.tick(100.25, 10, True, lambda *_: None)
+                self.assertGreater(side * trip.heading, math.pi)
+
+                with patch.object(driving, 'destination_step', return_value=None):
+                    driving.tick(100.5, 15, True, lambda *_: None)
+                    stopped = dict(driving.tick(102.1, 47, True, lambda *_: None))
+
+                self.assertIn(0x6544, stopped)
+                actor, _, _, _, _, stance = struct.unpack_from('>QH3iB', stopped[0x25])
+                self.assertEqual((actor, stance), (uid, MOTION_STAND))
+                _, azimuth, _, _ = struct.unpack('>bHHI', stopped[0x25][-9:])
+                facing = (2 * azimuth / 65535 - 1) * math.pi
+                self.assertAlmostEqual(facing, math.remainder(trip.heading, math.tau), delta=.0001)
+                self.assertNotIn(uid, driving.trips)
+                self.assertNotIn(car_uid, control.bot_drivers)
+                self.assertEqual(driving.events[0]['reason'], 'blocked')
+
     def test_driver_keeps_its_seat_when_a_temporary_obstacle_clears(self):
         _,bots,_,ai,population=setup()
         uid=bots.FIRST_UID

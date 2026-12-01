@@ -41,6 +41,8 @@ def peer_locomotion(uid, start, end, sequence, speed, heading, first_tick, last_
     displacement = (b-a for a,b in zip(start,end))
     body = struct.pack('>QH3iBBIB', uid, round(speed), *start, action, 0, first_tick, 1)
     body += struct.pack('>3hBBI', *displacement, end_action, 0, last_tick)
+    # Vehicle steering can cross either end of the wire's [-pi, pi] range.
+    heading = math.remainder(heading, math.tau)
     azimuth = round((heading / math.pi + 1) * 65535 / 2)
     body += struct.pack('>bHHI', intent, azimuth, 32768, sequence)
     return 0x25, body
