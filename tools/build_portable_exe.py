@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
@@ -32,6 +33,7 @@ def verify_archive(path):
             with archive.open(PREFIX + name) as source:
                 if hashlib.file_digest(source, 'sha256').hexdigest() != digest:
                     raise ValueError(f'Portable ZIP hash differs: {name}')
+        return manifest
 
 
 def exe_payload(source, destination):
@@ -58,7 +60,10 @@ def main():
     archive, output, compiler = args.archive.resolve(), args.output.resolve(), args.csc.resolve()
     if output.exists():
         raise FileExistsError(output)
-    verify_archive(archive)
+    manifest = verify_archive(archive)
+    version = manifest.get('release_version')
+    if version is not None and (not isinstance(version, str) or not re.fullmatch(r'[0-9]{1,4}\.[0-9]{1,4}', version)):
+        raise ValueError('Invalid portable release version.')
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix='roe-exe-build-', dir=output.parent) as folder:
         staged = Path(folder) / output.name
@@ -67,10 +72,18 @@ def main():
         verify_archive(payload)
         references = ('System.IO.Compression.dll', 'System.IO.Compression.FileSystem.dll',
                       'System.Web.Extensions.dll', 'System.Windows.Forms.dll')
+        sources = [str(Path(__file__).with_name('portable_exe.cs').resolve())]
+        if version is not None:
+            metadata = Path(folder) / 'ReleaseVersion.cs'
+            metadata.write_text('using System.Reflection;\n'
+                                '[assembly: AssemblyProduct("ROE Thai Offline Server")]\n'
+                                f'[assembly: AssemblyFileVersion("{version}.0.0")]\n'
+                                f'[assembly: AssemblyInformationalVersion("{version}")]\n', encoding='ascii')
+            sources.append(str(metadata))
         subprocess.run([str(compiler), '/nologo', '/target:winexe', '/platform:x64', '/optimize+',
                         f'/out:{staged}', f'/resource:{payload},portable.zip',
                         *(f'/reference:{name}' for name in references),
-                        str(Path(__file__).with_name('portable_exe.cs').resolve())], check=True)
+                        *sources], check=True)
         staged.rename(output)
     print(f'{output} ({output.stat().st_size:,} bytes)')
 

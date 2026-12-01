@@ -116,13 +116,18 @@ def write_server_ui_entry(path):
     path.write_bytes(script.replace('\n', '\r\n').encode('ascii'))
 
 
-def build(root, repository, python, client, assets):
+def build(root, repository, python, client, assets, *, release_version=None):
     recovery = root / 'recovery'
     revision, arguments = copy_source(repository, recovery)
     copy_local_assets(arguments, recovery, assets)
     copy_python(python, root / 'runtime/python', assets)
     shutil.copy2(RECOVERY / 'tools/portable_launcher.py', root / 'portable_launcher.py')
-    shutil.copy2(RECOVERY / 'tools/portable_readme.txt', root / '使用说明.txt')
+    readme = (RECOVERY / 'tools/portable_readme.txt').read_text(encoding='utf-8')
+    if release_version:
+        readme = readme.replace('Windows x64 便携版', f'Windows x64 便携版 {release_version}', 1)
+        readme = readme.replace('ROE-Thai-Offline-Server-win64.exe',
+                                f'ROE-Thai-Offline-ServerV{release_version}-win64.exe')
+    (root / '使用说明.txt').write_text(readme, encoding='utf-8')
     # The GUI front end lives beside the build tooling rather than in the tracked
     # module set, so it is copied in explicitly; build_portable_exe.py rejects a
     # package without it.
@@ -141,6 +146,8 @@ def build(root, repository, python, client, assets):
                     client_archives=sorted(path.name for path in (client / 'SFC').glob('*.sfc')),
                     files={path.relative_to(root).as_posix(): digest(path)
                            for path in sorted(root.rglob('*')) if path.is_file()})
+    if release_version:
+        manifest['release_version'] = release_version
     (root / 'portable-manifest.json').write_text(json.dumps(manifest, indent=2), encoding='utf-8')
 
 
@@ -152,11 +159,14 @@ def main():
     parser.add_argument('--client', type=Path, default=RECOVERY.parent / '32838')
     parser.add_argument('--assets', type=Path, default=RECOVERY,
                         help='Local recovery directory containing generated private and python-libs assets')
+    parser.add_argument('--release-version', help='Windows release version, in major.minor format')
     args = parser.parse_args()
+    if args.release_version is not None and not re.fullmatch(r'[0-9]{1,4}\.[0-9]{1,4}', args.release_version):
+        parser.error('--release-version requires major.minor with up to four digits per component')
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='roe-portable-build-', dir=args.output.parent) as folder:
         root = Path(folder) / 'ROE-Thai-Offline'
-        build(root, args.repository, args.python, args.client, args.assets)
+        build(root, args.repository, args.python, args.client, args.assets, release_version=args.release_version)
         pending = Path(folder) / 'server.zip'
         with ZipFile(pending, 'w', compression=ZIP_DEFLATED, compresslevel=6) as archive:
             for path in sorted(root.rglob('*')):

@@ -10,7 +10,7 @@
    在大厅点击「准备」开局。退出游戏后，可以再次双击启动。
 
 目录示例
-    ROE-Thai-Offline\ROE-Thai-Offline-ServerV1.2-win64.exe
+    ROE-Thai-Offline\ROE-Thai-Offline-Server-win64.exe
     ROE-Thai-Offline\32838\Europa_Client.exe
     ROE-Thai-Offline\32838\SFC\
     ROE-Thai-Offline\ROE-Thai-Offline\recovery\
@@ -19,7 +19,8 @@
 包内带有运行服务端所需的 Python、图形启动器和已构建的只读脚点模块。
 服务只监听本机 127.0.0.1:8003，适合把两份压缩包复制到另一台电脑独立游玩。
 建议使用本机可写的目录。原版客户端还需要 Windows 能正常加载它的驱动。
-新目录使用新本地衣柜。首次改动后，衣柜保存到 recovery\profiles\native-lobby.json。
+新目录首次进入时创建角色。角色和衣柜分别保存到 recovery\profiles\local-character.json
+和 recovery\profiles\native-lobby.json。
 
 启动遇到问题时点击「校验文件」。它核对包文件、泰服版本、SFC 目录和脚点模块，
 检查时游戏须关闭。对局日志写入 recovery\logs，可用最新目录的 server.jsonl 定位错误。

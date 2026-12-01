@@ -317,8 +317,10 @@ class ServerWindow:
         self.language = tk.IntVar(window, value=0)
         self.status_key = 'idle'
         self.initial_hour = 12
+        self.release_version = ''
         try:
             manifest = json.loads((ROOT / 'portable-manifest.json').read_text(encoding='utf-8'))
+            self.release_version = manifest.get('release_version', '')
             args = manifest['service_args']
             self.address = f"127.0.0.1:{args[args.index('--port') + 1]}"
             if '--environment-hour' in args:
@@ -453,7 +455,8 @@ class ServerWindow:
         }
 
     def copy(self, key, **values):
-        return COPY[key][self.language.get()].format(**values)
+        text = COPY[key][self.language.get()].format(**values)
+        return f'{text} {self.release_version}' if key == 'title' and self.release_version else text
 
     def apply_language(self):
         self.window.title(self.copy('title'))
