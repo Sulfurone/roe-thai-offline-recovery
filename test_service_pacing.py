@@ -77,11 +77,15 @@ class ServicePacingTests(unittest.TestCase):
                 entered.set()
                 if not release.wait(2):raise OSError('Writer was not released')
                 records.append(json.loads(value))
-        log=ServiceLog(SlowFile())
+        small_queue=queue.Queue(maxsize=1)
+        with patch('service_log.queue.Queue',return_value=small_queue):
+            log=ServiceLog(SlowFile())
         try:
             log.emit(dict(event='sent',sequence=1))
             self.assertTrue(entered.wait(1))
             log.emit(dict(event='sent',sequence=2))
+            log.emit(dict(event='sent',sequence=3))
+            self.assertEqual(log.dropped,1)
             self.assertEqual(records,[])
         finally:
             release.set()
@@ -244,11 +248,12 @@ class ServicePacingTests(unittest.TestCase):
                     shot=struct.pack('>6fIB',1,2,3,1,102,3,1,0)
                     client.sendall(request(0x11d3,shot)+request(0x49c,struct.pack('>I',1)))
                     receive_until(0x49d,time.monotonic()+2)
-                    client.sendall(flood)
+                    door=request(0x6f57,struct.pack('>II',17415,0))
+                    client.sendall(flood+door[:16])
                     receive_until(0x4a0,time.monotonic()+2)
-                    # Reload can finish while the third burst is still queued.
-                    # Drain its trailing door receipt before closing the socket.
-                    client.sendall(request(0x6f57,struct.pack('>II',17415,0)))
+                    # The trailing door frame is not complete until after
+                    # the reload finishes. Gameplay timers must still run.
+                    client.sendall(door[16:])
                     receive_until(0x6f55,time.monotonic()+2)
                     self.assertIsNotNone(vehicle_uid)
                     client.sendall(request(0x6541,struct.pack('>QI',vehicle_uid,1)))

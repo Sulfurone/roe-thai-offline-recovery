@@ -59,12 +59,17 @@ class DynamicDoors:
     def __init__(self,doors,assets):
         self.assets=assets;self.states=None;self.destroyed=set();self.items=[];self.grid={};self.fallback=0
         self.health={}
+        self.poses=[]
         for door in doors:
             model=assets.get(door.instance.path)
             if model is None:self.fallback+=1;continue
             radius=door.instance.scale*math.sqrt(sum(max(abs(a),abs(b))**2 for a,b in zip(model.root.lower,model.root.upper)))
             if not 0<radius<5000:self.fallback+=1;continue
             index=len(self.items);self.items.append((door,model))
+            instance=door.instance
+            self.poses.append(tuple(Instance(instance.path,instance.position,
+                                             (*instance.angles[:2],instance.angles[2]+rotation),instance.scale)
+                                    if rotation else instance for rotation in door.rotations))
             x,y,_=door.instance.position
             for gx in range(math.floor((x-radius)/self.CELL),math.floor((x+radius)/self.CELL)+1):
                 for gy in range(math.floor((y-radius)/self.CELL),math.floor((y+radius)/self.CELL)+1):
@@ -80,11 +85,7 @@ class DynamicDoors:
             if door.entity in self.destroyed:continue
             state=self.states.get(door.entity,door.initial) if self.states is not None else door.initial
             if state not in (0,1,2):state=door.initial
-            instance=door.instance
-            if door.rotations[state]:
-                angles=(*instance.angles[:2],instance.angles[2]+door.rotations[state])
-                instance=Instance(instance.path,instance.position,angles,instance.scale)
-            yield door,model,instance
+            yield door,model,self.poses[index][state]
 
     def blocks(self,start,end,padding=0,mode='solid'):
         for door,model,instance in self.candidates(start,end,padding):

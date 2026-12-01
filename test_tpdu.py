@@ -43,9 +43,28 @@ class ProtocolTests(unittest.TestCase):
         self.assertTrue(reader.pending)
         self.assertEqual(reader.read(),(0,b'',bytes(32),0,second))
         self.assertEqual(connection.recv.call_count,2)
-        self.assertTrue(reader.pending)
+        self.assertTrue(reader.partial)
+        self.assertFalse(reader.pending)
         self.assertEqual(reader.read(),(13,b'',b'',0,third))
         self.assertFalse(reader.pending)
+
+    def test_nonblocking_poll_leaves_partial_frames_until_their_tail_arrives(self):
+        sender,receiver=socket.socketpair()
+        with sender,receiver:
+            receiver.setblocking(False)
+            first=frame(0,body=bytes(32))
+            last=frame(13)
+            self.assertIsNone(FrameReader(receiver).poll())
+            reader=FrameReader(receiver)
+            sender.sendall(first[:16])
+            self.assertIsNone(reader.poll())
+            self.assertTrue(reader.partial)
+            self.assertFalse(reader.pending)
+            self.assertIsNone(reader.poll())
+            sender.sendall(first[16:]+last)
+            self.assertEqual(reader.poll()[4],first)
+            self.assertEqual(reader.poll()[4],last)
+            self.assertFalse(reader.partial)
 
     def test_captured_authentication_frame(self):
         original = (ROOT / 'logs/20261026-102842/connection-1.bin').read_bytes()

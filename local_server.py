@@ -68,6 +68,8 @@ def main():
     parser.add_argument('--self-position-observer',action='store_true',
                         help='Opt-in reversible self-read coordinate DLL; requires a local build and closed game')
     parser.add_argument('--seconds', type=int, default=75)
+    parser.add_argument('--trace-transport', action='store_true',
+                        help='Write per-packet text diagnostics when launching the game')
     parser.add_argument('--port', type=int, default=8001,
                         help='Loopback port for this experiment (old clients use 8001)')
     parser.add_argument('--launch', action='store_true')
@@ -642,6 +644,7 @@ def main():
     folder = root / 'recovery' / 'logs' / ('handshake-' + stamp)
     folder.mkdir(parents=True)
     log = ServiceLog(folder / 'server.jsonl')
+    trace_transport=args.trace_transport or not args.launch
     def emit(event, **fields):
         record = {'time': datetime.datetime.now().astimezone().isoformat(), 'event': event, **fields}
         log.emit(record)
@@ -649,14 +652,16 @@ def main():
     def send(writer, command, extension=b'', body=b''):
         packet = frame(command, extension, body)
         writer.write(packet)
-        emit('sent', command=command, bytes=len(packet))
+        if trace_transport or command!=0:
+            emit('sent', command=command, bytes=len(packet))
 
     def send_application_batch(writer, replies, key):
         packets = [frame(0,body=encrypt(struct.pack('>IHI',1,mid,mid)+body,key)) for mid,body in replies]
         if packets:
             writer.write(b''.join(packets))
-            for packet in packets:
-                emit('sent', command=0, bytes=len(packet))
+            if trace_transport:
+                for packet in packets:
+                    emit('sent', command=0, bytes=len(packet))
 
     deadline = time.monotonic() + args.seconds
     with socket.socket() as listener, ExitStack() as resources:
@@ -730,12 +735,14 @@ def main():
             number += 1
             with connection, CaptureFile(folder / f'{number}-received.bin') as received_raw, \
                     CaptureFile(folder / f'{number}-application.bin') as application_raw:
-                connection.settimeout(min(45, max(1, deadline - time.monotonic())))
+                connection.setblocking(False)
+                read_timeout=min(45,max(1,deadline-time.monotonic()))
+                last_read_progress_at=time.monotonic()
                 connection.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
                 connection.setsockopt(socket.SOL_SOCKET,socket.SO_SNDBUF,16*1024)
                 reader = FrameReader(connection)
                 writer = FrameWriter(connection)
-                work_counts=dict(packets=0,population=0,control=0,position=0)
+                work_counts=dict(packets=0,population=0,control=0,position=0,ai_packets=0)
                 work_started=time.monotonic()
                 max_loop_seconds=max_background_seconds=max_dispatch_seconds=0.
                 phase_max=dict(position=0.,control=0.,population=0.,landing_loot=0.,world_send=0.,ai=0.,ai_send=0.)
@@ -1125,14 +1132,14 @@ def main():
                         if loaded_pushes_sent and (population is not None or ai is not None):
                             incoming = reader.pending or bool(select.select([connection], [], [], 0)[0])
                             world_turn = cadence.background_ready(incoming, loop_started)
-                        if cadence.due('capture_flush'):
-                            received_raw.flush();application_raw.flush()
                         if cadence.due('statistics'):
                             emit('service_loop_statistics',elapsed_seconds=round(loop_started-work_started,3),
                                  max_loop_ms=round(max_loop_seconds*1000,3),
                                  max_background_ms=round(max_background_seconds*1000,3),
                                  max_dispatch_ms=round(max_dispatch_seconds*1000,3),
                                  pending_send_bytes=writer.size,
+                                 dropped_diagnostics=log.dropped,
+                                 dropped_capture_blocks=received_raw.dropped+application_raw.dropped,
                                  phases_ms={k:round(v*1000,3) for k,v in phase_max.items()},**work_counts)
                             max_loop_seconds=max_background_seconds=max_dispatch_seconds=0.
                             phase_max=dict.fromkeys(phase_max,0.)
@@ -1232,8 +1239,10 @@ def main():
                             phase_max['ai']=max(phase_max['ai'],time.monotonic()-phase_started)
                             phase_started=time.monotonic()
                             send_application_batch(writer,replies,key)
-                            for response_id,response_body in replies:
-                                emit('bot_ai_response_sent',message_id=response_id,body_bytes=len(response_body))
+                            work_counts['ai_packets']+=len(replies)
+                            if trace_transport:
+                                for response_id,response_body in replies:
+                                    emit('bot_ai_response_sent',message_id=response_id,body_bytes=len(response_body))
                             for event in events:
                                 emit('bot_ai',**event)
                             phase_max['ai_send']=max(phase_max['ai_send'],time.monotonic()-phase_started)
@@ -1298,9 +1307,8 @@ def main():
                             send_control_commands()
                         # Advance timers even when the client is continuously
                         # sending; boarding/jump/reload must not wait for quiet.
-                        # Socket reads
-                        # still use the original framed reader; a partial frame
-                        # remains subject to its existing connection timeout.
+                        # Poll only complete frames. A split TCP packet cannot
+                        # hold up subsequent game timers while its tail arrives.
                         gameplay_timers=(gameplay is not None and loaded_pushes_sent
                                          and state=='transport_ready')
                         if gameplay_timers:
@@ -1329,10 +1337,10 @@ def main():
                                 emit('weather_after_audio_reset', weather_id=preset,
                                      transition_seconds=transition)
                         max_background_seconds=max(max_background_seconds,time.monotonic()-loop_started)
-                        if not reader.pending and (gameplay_timers or environment_timer or control is not None
-                                                   or weather_delivery.due_at is not None
-                                                   or population is not None or lobby_pushes or writer.pending
-                                                   or args.stop_on_stdin_close):
+                        if not reader.pending:
+                            if ((reader.partial or state!='transport_ready')
+                                    and time.monotonic()-last_read_progress_at>=read_timeout):
+                                raise TimeoutError('Client did not finish sending a TPDU frame')
                             wait=min(.25,max(0,deadline-time.monotonic()))
                             if pending_world or pending_landing_loot:
                                 wait=min(wait,ServiceCadence.INTERVALS['world_send'])
@@ -1356,11 +1364,18 @@ def main():
                                     send_gameplay_timers()
                                 send_environment_timers()
                                 continue
-                        command, extension, body, encrypted_length, packet = reader.read()
+                        progress=reader.progress
+                        incoming_frame=reader.poll()
+                        if reader.progress!=progress or incoming_frame is not None:
+                            last_read_progress_at=time.monotonic()
+                        if incoming_frame is None:
+                            continue
+                        command, extension, body, encrypted_length, packet = incoming_frame
                         dispatch_started=time.monotonic()
                         received_raw.write(packet)
                         work_counts['packets']+=1
-                        emit('received', connection=number, command=command, bytes=len(packet), state=state)
+                        if trace_transport or command!=0:
+                            emit('received', connection=number, command=command, bytes=len(packet), state=state)
                         if command == 3 and state == 'await_auth':
                             info = auth_info(extension)
                             emit('auth_header', **info)
@@ -1392,7 +1407,8 @@ def main():
                             application_raw.write(application)
                             message_id = struct.unpack_from('>H', application, 4)[0] if len(application) >= 6 else None
                             request_body = application[26:]
-                            emit('application_message', bytes=len(application), message_id=message_id)
+                            if trace_transport or message_id not in (0x29,0x2a,0x2f,0x3783,0x6549):
+                                emit('application_message', bytes=len(application), message_id=message_id)
                             if args.character_profile_file is not None:
                                 if message_id == 0x02f9:
                                     if awaiting_character and character is None:

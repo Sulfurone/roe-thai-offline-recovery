@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 import math
 import struct
+import time
 
 from offline_bots import peer_motion
 from offline_vehicles import LAND_VEHICLES
@@ -63,6 +64,7 @@ class BotDriving:
         self.bots = bots
         self.visibility = visibility
         self.trips = {}
+        self.trip_cursor = 0
         self.retry_at = {}
         self.events = []
         self.passengers = {}
@@ -253,10 +255,18 @@ class BotDriving:
                     return end,heading,pace
         return None
 
-    def tick(self, now, tick, enabled, should_dismount):
+    def tick(self, now, tick, enabled, should_dismount, *, budget=None):
         replies = []
         self.events = []
-        for uid, trip in tuple(self.trips.items()):
+        trips=tuple(self.trips.items())
+        if not trips:
+            return replies
+        start=self.trip_cursor%len(trips)
+        deadline=None if budget is None else time.perf_counter()+budget
+        for index,(uid,trip) in enumerate(trips[start:]+trips[:start]):
+            if index and deadline is not None and time.perf_counter()>=deadline:
+                break
+            self.trip_cursor+=1
             car = self.control.vehicles.get(trip.vehicle)
             actor = self.bots.actors.get(uid)
             if (not enabled or car is None or actor is None or not self.bots.visible(uid)

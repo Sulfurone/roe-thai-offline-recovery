@@ -5,6 +5,7 @@ AES/tsf4g padding reference: Arrowgene.MonsterHunterOnline TqqApi/Crypto.
 This module does not authenticate against any external service.
 """
 from collections import deque
+from functools import lru_cache
 import struct
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
@@ -32,15 +33,20 @@ def read_frame(connection):
     return _read_packet(exact)
 
 
-def _read_packet(exact):
-    header = exact(12)
-    magic, version, command, encrypted_length, head_length, body_length = HEADER.unpack(header)
+def _frame_header(buffer,offset=0):
+    magic, version, command, encrypted_length, head_length, body_length = HEADER.unpack_from(buffer,offset)
     if magic != 85 or version != 14:
         raise ValueError('Unsupported TPDU magic/version')
     if head_length < 12 or head_length + body_length > MAX_FRAME:
         raise ValueError('Invalid TPDU frame length')
     if encrypted_length > body_length:
         raise ValueError('Encrypted header exceeds body')
+    return command, encrypted_length, head_length, body_length
+
+
+def _read_packet(exact):
+    header = exact(12)
+    command, encrypted_length, head_length, body_length = _frame_header(header)
     extension = exact(head_length - 12)
     body = exact(body_length)
     return command, extension, body, encrypted_length, header + extension + body
@@ -54,10 +60,37 @@ class FrameReader:
         self.connection = connection
         self.buffer = bytearray()
         self.cursor = 0
+        self.progress = 0
+
+    @property
+    def partial(self):
+        return self.cursor < len(self.buffer)
 
     @property
     def pending(self):
-        return self.cursor < len(self.buffer)
+        available=len(self.buffer)-self.cursor
+        if available<HEADER.size:
+            return False
+        _,_,head,body=_frame_header(self.buffer,self.cursor)
+        return available>=head+body
+
+    def poll(self):
+        """Return one complete frame, leaving partial data for a later loop."""
+        if not self.pending:
+            if self.cursor:
+                del self.buffer[:self.cursor]
+                self.cursor=0
+            try:
+                data=self.connection.recv(self.CHUNK)
+            except BlockingIOError:
+                return None
+            if not data:
+                raise EOFError('Connection ended')
+            self.buffer.extend(data)
+            self.progress+=len(data)
+            if not self.pending:
+                return None
+        return self.read()
 
     def _exact(self, size):
         if len(self.buffer) - self.cursor < size:
@@ -104,7 +137,8 @@ class FrameWriter:
         if not self.packets:
             return
         timeout = self.connection.gettimeout()
-        self.connection.setblocking(False)
+        if timeout!=0:
+            self.connection.setblocking(False)
         try:
             packet = self.packets[0]
             sent = self.connection.send(packet)
@@ -118,7 +152,13 @@ class FrameWriter:
         except BlockingIOError:
             return
         finally:
-            self.connection.settimeout(timeout)
+            if timeout!=0:
+                self.connection.settimeout(timeout)
+
+
+@lru_cache(maxsize=8)
+def _cipher(key):
+    return Cipher(algorithms.AES(key), modes.CBC(IV))
 
 
 def encrypt(data, key):
@@ -128,14 +168,14 @@ def encrypt(data, key):
     if padding < 6:
         padding += 16
     padded = data + bytes(padding - 6) + b'tsf4g' + bytes([padding])
-    cipher = Cipher(algorithms.AES(key), modes.CBC(IV)).encryptor()
+    cipher = _cipher(bytes(key)).encryptor()
     return cipher.update(padded) + cipher.finalize()
 
 
 def decrypt(data, key):
     if len(key) != 16 or not data or len(data) % 16:
         raise ValueError('Invalid AES key or ciphertext length')
-    cipher = Cipher(algorithms.AES(key), modes.CBC(IV)).decryptor()
+    cipher = _cipher(bytes(key)).decryptor()
     plain = cipher.update(data) + cipher.finalize()
     padding = plain[-1]
     if not 6 <= padding <= 21 or padding > len(plain) or plain[-6:-1] != b'tsf4g':

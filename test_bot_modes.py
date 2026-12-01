@@ -100,6 +100,23 @@ class BotModeTests(unittest.TestCase):
         self.assertGreater(bots.actors[far]['position'][0],185600)
         self.assertEqual(ai.detailed,{near})
 
+    def test_remote_circle_updates_are_split_and_reach_every_bot(self):
+        from test_bot_squads import setup as squad_setup
+        game,bots,squads,ai,_=squad_setup(63)
+        bots.keep_loaded=True
+        ai.mode='patrol'
+        ai.detailed=set()
+        ai.REMOTE_ZONE_SLICE_SECONDS=1
+        zone=SimpleNamespace(x=240000,y=121000,radius=40000)
+        bots.zones=SimpleNamespace(migration_target=lambda _:zone)
+        for actor in bots.actors.values():
+            actor['position']=(120000,121000,6505)
+        ai.offscreen_zone(100)
+        self.assertEqual(sum('remote_zone_at' in actor for actor in bots.actors.values()),ai.REMOTE_ZONE_BATCH)
+        for tick in range(1,14):
+            ai.offscreen_zone(100+tick*.06)
+        self.assertTrue(all(actor['position'][0]>120300 for actor in bots.actors.values()))
+
     def test_shared_circle_route_goes_around_a_water_barrier(self):
         # A direct path to the circle crosses water; the north end is dry.
         class Barrier:

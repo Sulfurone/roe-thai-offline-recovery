@@ -6,6 +6,8 @@ from offline_bot_navigation import foot_surface
 
 class StaticVisibility:
     CELL=10000
+    LOCAL_CELL=3000
+    LOCAL_RANGE=8000
 
     def __init__(self,terrain,bounds,instances=None,assets=None):
         self.terrain=terrain
@@ -15,14 +17,16 @@ class StaticVisibility:
         self.glass=None
         self.bounds=tuple(dict.fromkeys(tuple(row) for row in bounds))
         self.grid={}
+        self.local_grid={}
         if len(self.bounds)>100000:raise ValueError('Too many static bounds')
         for index,(x,y,z,radius) in enumerate(self.bounds):
             if (not all(math.isfinite(v) and abs(v)<2000000 for v in (x,y,z,radius))
                     or not 0<radius<100000):
                 raise ValueError('Invalid static collision bound')
-            for gx in range(math.floor((x-radius)/self.CELL),math.floor((x+radius)/self.CELL)+1):
-                for gy in range(math.floor((y-radius)/self.CELL),math.floor((y+radius)/self.CELL)+1):
-                    self.grid.setdefault((gx,gy),[]).append(index)
+            for cell,grid in ((self.CELL,self.grid),(self.LOCAL_CELL,self.local_grid)):
+                for gx in range(math.floor((x-radius)/cell),math.floor((x+radius)/cell)+1):
+                    for gy in range(math.floor((y-radius)/cell),math.floor((y+radius)/cell)+1):
+                        grid.setdefault((gx,gy),[]).append(index)
 
     @classmethod
     def from_scene(cls,terrain,path,archives=None):
@@ -64,12 +68,16 @@ class StaticVisibility:
         return result
 
     def candidates(self,start,end,padding=0):
+        if max(abs(end[0]-start[0]),abs(end[1]-start[1]))<=self.LOCAL_RANGE:
+            cell,grid=self.LOCAL_CELL,self.local_grid
+        else:
+            cell,grid=self.CELL,self.grid
         result=set()
-        for gx in range(math.floor((min(start[0],end[0])-padding)/self.CELL),
-                        math.floor((max(start[0],end[0])+padding)/self.CELL)+1):
-            for gy in range(math.floor((min(start[1],end[1])-padding)/self.CELL),
-                            math.floor((max(start[1],end[1])+padding)/self.CELL)+1):
-                result.update(self.grid.get((gx,gy),()))
+        for gx in range(math.floor((min(start[0],end[0])-padding)/cell),
+                        math.floor((max(start[0],end[0])+padding)/cell)+1):
+            for gy in range(math.floor((min(start[1],end[1])-padding)/cell),
+                            math.floor((max(start[1],end[1])+padding)/cell)+1):
+                result.update(grid.get((gx,gy),()))
         return (self.bounds[i] for i in result)
 
     @staticmethod
@@ -93,10 +101,12 @@ class StaticVisibility:
         if not self.geometry_clear(start,end,padding,mode,self.candidates(start,end,padding)):
             return False
         steps=max(1,math.ceil(math.dist(start,end)/100))
+        sx,sy,sz=start
+        dx,dy,dz=end[0]-sx,end[1]-sy,end[2]-sz
+        height_at=self.terrain.height_at
         for i in range(steps+1):
-            point=tuple(a+(b-a)*i/steps for a,b in zip(start,end))
-            height=self.terrain.height_at(*point[:2])
-            if height is None or not math.isfinite(height) or point[2]<=height+5:return False
+            height=height_at(sx+dx*i/steps,sy+dy*i/steps)
+            if height is None or not math.isfinite(height) or sz+dz*i/steps<=height+5:return False
         return True
 
     def geometry_clear(self,start,end,padding,mode,bounds):

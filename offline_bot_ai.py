@@ -142,6 +142,9 @@ class RescueSmoke:
 
 class BotAI:
     ACTIVE_SLICE_SECONDS=.012
+    REMOTE_ZONE_SLICE_SECONDS=.007
+    REMOTE_ZONE_BATCH=16
+    VEHICLE_SLICE_SECONDS=.006
     DETAIL_RANGE=17000
     DETAIL_LIMIT=8
     MOTION_LEAD_TICKS=6
@@ -1232,8 +1235,9 @@ class BotAI:
 
     def offscreen_zone(self, now):
         if self.bots.zones is None or not self.bots.streamed or now<self.zone_update_at:return []
+        sliced=self.bots.keep_loaded and self.bots.count>self.bots.ACTIVE_LIMIT
         interval=.25 if self.bots.keep_loaded else .5
-        self.zone_update_at=now+interval
+        self.zone_update_at=now+(.05 if sliced else interval)
         replies=[]
         remote=[]
         zone=self.bots.zones.migration_target(now)
@@ -1253,21 +1257,33 @@ class BotAI:
             target=self.zone_goal(actor['position'],zone)
             if target is None:
                 if actor.pop('zone_running',False):actor['origin']=actor['position']
+                actor.pop('remote_zone_at',None)
                 continue
             remote.append((uid,actor,target))
         if not remote:return replies
         start=self.zone_driver_cursor%len(remote)
-        self.zone_driver_cursor+=3
         terrain=self.population.terrain
         travel=getattr(self.visibility,'travel',self.visibility.walk)
-        for index,(uid,actor,target) in enumerate(remote[start:]+remote[:start]):
+        deadline=time.perf_counter()+self.REMOTE_ZONE_SLICE_SECONDS
+        updates=vehicle_checks=0
+        for uid,actor,target in remote[start:]+remote[:start]:
+            if sliced and updates and (updates>=self.REMOTE_ZONE_BATCH or time.perf_counter()>=deadline):
+                break
+            self.zone_driver_cursor+=1
+            previous=actor.get('remote_zone_at')
+            if sliced and previous is not None and now-previous<interval:
+                continue
+            actor['remote_zone_at']=now
+            elapsed=min(.75,now-previous) if sliced and previous is not None else interval
+            updates+=1
             brain=self.brains.get(uid)
             swimming=is_swimming(terrain,actor['position'])
             if (not swimming and self.mode=='combat' and self.bots.keep_loaded and self.driving is not None
                     and self.bots.visible(uid) and math.dist(actor['position'][:2],target[:2])>=DRIVE_MIN_DISTANCE
-                    and (index<3 or brain is not None and brain.phase=='approach_vehicle')):
+                    and (vehicle_checks<3 or not sliced and brain is not None and brain.phase=='approach_vehicle')):
+                vehicle_checks+=1
                 brain=self.brain_for(uid,now)
-                packets=self.drive_towards(brain,target,now,interval,remote=True,zone_run=True)
+                packets=self.drive_towards(brain,target,now,elapsed,remote=True,zone_run=True)
                 if packets is not None:
                     replies.extend(packets)
                     continue
@@ -1280,7 +1296,7 @@ class BotAI:
             actor['zone_running']=True
             actor.setdefault('ground_wire_position',actor['position'])
             angle=math.atan2(target[1]-y,target[0]-x)
-            step=min((self.SWIM_SPEED if swimming else self.RUN_SPEED)*interval,math.dist((x,y),target[:2]))
+            step=min((self.SWIM_SPEED if swimming else self.RUN_SPEED)*elapsed,math.dist((x,y),target[:2]))
             for turn in (0,math.pi/4,-math.pi/4,math.pi/2,-math.pi/2):
                 dx=step*math.cos(angle+turn);dy=step*math.sin(angle+turn)
                 middle=foot_surface(terrain,terrain.height_at(x+dx/2,y+dy/2))
@@ -1310,9 +1326,10 @@ class BotAI:
                 if actor.get('walking') and not actor.get('zone_running'):
                     replies.extend(self.stop_walking(uid,publish=True))
                 continue
-            close=math.dist(point[:2],self.game.player_position[:2])<=self.DETAIL_RANGE
-            actor['distant_motion_at']=now+(.25 if close else .8)
-            lead=10 if close else 17
+            distance=math.dist(point[:2],self.game.player_position[:2])
+            interval=.25 if distance<=self.DETAIL_RANGE else .8 if distance<=35000 else 1.6
+            actor['distant_motion_at']=now+interval
+            lead=max(10,round((interval+.05)*1000/PEER_TICK_MS))
             speed=self.SWIM_SPEED if self.in_water(point) else self.RUN_SPEED
             replies.append(self.ground_motion(uid,actor,start,point,speed,lead=lead))
         return replies
@@ -1387,7 +1404,9 @@ class BotAI:
                     return 'safe_zone'
                 return None
 
-            replies.extend(self.driving.tick(now,self.motion_tick(now),self.mode=='combat',should_dismount))
+            budget=self.VEHICLE_SLICE_SECONDS if self.bots.count>self.bots.ACTIVE_LIMIT else None
+            replies.extend(self.driving.tick(now,self.motion_tick(now),self.mode=='combat',should_dismount,
+                                             budget=budget))
             self.events.extend(self.driving.events)
         if not settling and self.mode=='combat':
             replies.extend(self.offscreen_fights(now,zone,active,search_area))
