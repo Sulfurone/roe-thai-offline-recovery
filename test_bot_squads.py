@@ -9,6 +9,7 @@ from offline_bot_ai import BotAI
 from offline_bot_descent import BotInsertion
 from offline_bot_driving import remote_car_motion
 from offline_bot_squads import BotSquads
+from offline_bots import MOTION_STAND
 from offline_collision import rotate
 from offline_combat import BotCombat, Shot
 from offline_gameplay import OfflineGameplay
@@ -394,15 +395,19 @@ class SquadTests(unittest.TestCase):
                 ai.tick(100.5)
                 for uid in ai.driving.passengers:
                     self.assertEqual(bots.actors[uid]['position'],car.vehicle_position)
+                    bots.actors[uid].update(crouched=True,walking=True,motion_end=999)
                 with patch('control_actions.time.monotonic',return_value=100.6):
                     exits=control.handle(0x6543,b'\0')
-                self.assertEqual([mid for mid,_ in exits],[0x27,0x6544]*len(expected_seats)+[0x6544,0x656d])
+                self.assertEqual([mid for mid,_ in exits],[0x27,0x6544,0x25]*len(expected_seats)+[0x6544,0x656d])
                 for index,uid in enumerate(allies[:len(expected_seats)]):
-                    _,reset=exits[2*index]
-                    _,leave=exits[2*index+1]
+                    (_,reset),(_,leave),(_,stand)=exits[3*index:3*index+3]
                     point=struct.unpack_from('>3i',leave,28)
                     self.assertEqual(struct.unpack_from('>Q3iBBB',reset),(uid,*point,0,3,0x0e))
                     self.assertEqual(struct.unpack_from('>Q',leave,12)[0],uid)
+                    self.assertEqual(struct.unpack_from('>QH3iB',stand),(uid,0,*point,MOTION_STAND))
+                    self.assertFalse(bots.actors[uid].get('crouched'))
+                    self.assertFalse(bots.actors[uid].get('walking'))
+                    self.assertNotIn('motion_end',bots.actors[uid])
                     self.assertLess(math.dist(point,car.vehicle_position),360)
                     self.assertGreater(math.dist(point,initial_position),10000)
                     self.assertEqual(bots.actors[uid]['ground_wire_position'],point)

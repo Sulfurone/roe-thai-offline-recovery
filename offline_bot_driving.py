@@ -4,7 +4,7 @@ import math
 import struct
 import time
 
-from offline_bots import peer_motion
+from offline_bots import MOTION_STAND, peer_locomotion, peer_motion
 from offline_vehicles import LAND_VEHICLES
 from offline_visibility import StaticVisibility
 
@@ -126,14 +126,25 @@ class BotDriving:
             if car is not None:
                 angle=(self.control.entry_side or 0) + (seat-1)*math.pi/2
                 position=self.control.find_exit(car,angle=angle) or car.vehicle_position
-                tick=self.bots.motion_tick(now)
-                replies.append(peer_motion(uid,position,tick,reset=True))
-                replies.append(car.leave_notice(uid,seat,position))
-            actor.pop('vehicle_config',None)
-            actor.pop('walking',None)
-            actor.pop('motion_end',None)
-            actor['position']=actor['origin']=position
-            actor['ground_wire_position']=position
+            replies.extend(self.leave_peer(uid,car,seat,position,self.bots.motion_tick(now)))
+        return replies
+
+    def leave_peer(self, uid, car, seat, position, tick):
+        actor=self.bots.actors.get(uid)
+        if actor is None:
+            return [car.leave_notice(uid,seat,position)] if car is not None else []
+        for field in ('vehicle_config','walking','motion_end','crouched','swim_motion_action','distant_motion_at'):
+            actor.pop(field,None)
+        actor['position']=actor['origin']=actor['ground_wire_position']=position
+        if car is None:
+            return []
+        # Clear the pre-board path before detaching, then put the remote actor
+        # back in standing locomotion even if it has no immediate move order.
+        replies=[peer_motion(uid,position,tick,reset=True),car.leave_notice(uid,seat,position)]
+        if self.bots.vitals[uid].current:
+            actor['sequence']=(actor['sequence']+1)&0xffffffff
+            replies.append(peer_locomotion(uid,position,position,actor['sequence'],0,
+                                           actor.get('heading',0),tick,tick+1,action=MOTION_STAND))
         return replies
 
     def approach(self, uid, destination, now, *, reach=2400):
@@ -224,17 +235,9 @@ class BotDriving:
             if actor is not None:
                 actor.pop('vehicle_config', None)
             return []
-        position = self.control.find_exit(car, angle=trip.heading + math.pi / 2)
-        if position is None:
-            position = car.vehicle_position
-        if actor is not None:
-            actor.pop('vehicle_config', None)
-            actor['position'] = actor['origin'] = position
-            actor.pop('ground_wire_position', None)
-            actor.pop('motion_end', None)
-            actor.pop('walking', None)
+        position = self.control.find_exit(car, angle=trip.heading + math.pi / 2) or car.vehicle_position
         return [remote_car_motion(trip.vehicle, tick, car.vehicle_position, (0., 0., 0.), trip.heading),
-                car.leave_notice(uid, seat=1, position=position), car.owner_sync(0)]
+                *self.leave_peer(uid,car,1,position,tick),car.owner_sync(0)]
 
     def route_step(self, trip, start, desired, remaining, speed, elapsed):
         turn = math.remainder(desired-trip.heading,math.tau)

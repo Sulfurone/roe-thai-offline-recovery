@@ -11,7 +11,8 @@ from offline_weapons import is_weapon
 
 
 class WorldParcels:
-    AIRDROP_DRIFT_CM=6500
+    AIRDROP_DRIFT_CM=15000
+    AIRDROP_DRIFT_HEIGHT_CM=2500
 
     def __init__(self, game):
         self.game = game
@@ -123,7 +124,7 @@ class WorldParcels:
             # server's nominated landing point. A native open action names
             # the cargo UID after the client has reached that model.
             if (not airdrop or entity in self.opened
-                    or abs(position[2]-feet[2])>2000
+                    or abs(position[2]-feet[2])>self.AIRDROP_DRIFT_HEIGHT_CM
                     or math.dist(position[:2],feet[:2])>self.AIRDROP_DRIFT_CM):
                 return []
             self.parcels[entity]=(feet,{slot:replace(stack,position=feet) for slot,stack in items.items()})

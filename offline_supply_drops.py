@@ -43,7 +43,15 @@ class SupplyFlight:
 
     @property
     def aircraft(self):
-        return TYPED_VEHICLE_UID+0x6000+2*self.number
+        return TYPED_VEHICLE_UID+0x6000+4*self.number
+
+    @property
+    def airborne_cargo(self):
+        return self.aircraft+1
+
+    @property
+    def landed_cargo(self):
+        return self.aircraft+2
 
     def position_at(self, elapsed, duration):
         fraction = min(1., elapsed/duration)
@@ -136,7 +144,8 @@ class SupplyDrops:
         self.last_event = None
         replies = []
         for uid,drop in list(self.landed.items()):
-            if now>=drop.expires or not self.parcels.parcels[drop.parcel][1]:
+            drop.position,items=self.parcels.parcels[drop.parcel]
+            if now>=drop.expires or not items:
                 replies.append(self.parcels.remove_airdrop(uid))
                 del self.landed[uid]
         flight = self.flight
@@ -146,7 +155,11 @@ class SupplyDrops:
                 replies.append((0x654c,struct.pack('>Q',flight.aircraft)))
                 flight.aircraft_visible = False
             if elapsed>=self.LAND_SECONDS:
-                uid=flight.aircraft+1
+                # A new entity starts with the ground pose and transform. Reusing
+                # the falling entity's UID can leave its client-simulated position.
+                if flight.cargo_visible:
+                    replies.append((0x654c,struct.pack('>Q',flight.airborne_cargo)))
+                uid=flight.landed_cargo
                 entity=self.parcels.add_airdrop(uid,flight.landing,self.loot())
                 if entity is not None:
                     self.landed[uid]=LandedSupply(flight.landing,now+self.LIFETIME,entity)
@@ -156,13 +169,11 @@ class SupplyDrops:
                     replies.extend(((0x654b,supply_vehicle(self.template,uid,flight.landing,config=501,state=1)),
                                     (0x6571,struct.pack('>QI',uid,entity)),(0x6546,away)))
                     self.last_event=dict(action='landed',number=flight.number,position=flight.landing,entity=entity)
-                elif flight.cargo_visible:
-                    replies.append((0x654c,struct.pack('>Q',uid)))
                 self.flight = None
                 return replies
             if elapsed>=self.FLY_SECONDS/2 and not flight.cargo_visible:
                 position = (*flight.landing[:2],flight.start[2])
-                replies.append((0x654b,supply_vehicle(self.template,flight.aircraft+1,position,config=501)))
+                replies.append((0x654b,supply_vehicle(self.template,flight.airborne_cargo,position,config=501)))
                 flight.cargo_visible = True
                 self.last_event = dict(action='released',number=flight.number,position=position)
             if flight.aircraft_visible and now>=flight.next_move:

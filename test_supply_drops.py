@@ -101,18 +101,22 @@ class SupplyTests(unittest.TestCase):
         self.assertEqual([mid for mid,_ in cargo],[0x654b,0x6563])
         cargo_body=cargo[0][1]
         self.assertEqual(struct.unpack_from('>I',cargo_body,12+struct.unpack_from('>I',cargo_body,8)[0])[0],501)
+        self.assertEqual(struct.unpack_from('>Q',cargo_body)[0],flight.airborne_cargo)
         self.assertFalse(parcels.parcels)
         self.assertTrue(cover.clear(*ray))
         self.assertEqual([mid for mid,_ in drops.tick(232)],[0x654c])
         landed=drops.tick(239)
         self.assertFalse(cover.clear(*ray))
-        self.assertEqual([mid for mid,_ in landed],[0x654b,0x6571,0x6546])
-        cargo_uid=flight.aircraft+1
-        self.assertEqual(landed[1][1],struct.pack('>QI',cargo_uid,next(iter(parcels.parcels))))
-        self.assertEqual(struct.unpack('>Q6I',landed[2][1]),(cargo_uid,0,0,1,5,20000,0))
+        self.assertEqual([mid for mid,_ in landed],[0x654c,0x654b,0x6571,0x6546])
+        self.assertEqual(landed[0][1],struct.pack('>Q',flight.airborne_cargo))
+        cargo_uid=flight.landed_cargo
+        self.assertNotEqual(cargo_uid,flight.airborne_cargo)
+        self.assertEqual(struct.unpack_from('>Q',landed[1][1])[0],cargo_uid)
+        self.assertEqual(landed[2][1],struct.pack('>QI',cargo_uid,next(iter(parcels.parcels))))
+        self.assertEqual(struct.unpack('>Q6I',landed[3][1]),(cargo_uid,0,0,1,5,20000,0))
         self.assertEqual(drops.tick(240),[])
-        offset=12+struct.unpack_from('>I',landed[0][1],8)[0]
-        self.assertEqual(struct.unpack_from('>III3i',landed[0][1],offset),(501,1,100,*flight.landing))
+        offset=12+struct.unpack_from('>I',landed[1][1],8)[0]
+        self.assertEqual(struct.unpack_from('>III3i',landed[1][1],offset),(501,1,100,*flight.landing))
         entity=next(iter(parcels.parcels))
         position,items=parcels.parcels[entity]
         self.assertEqual(drops.status(239),('landed',*position[:2],0))
@@ -122,19 +126,29 @@ class SupplyTests(unittest.TestCase):
         self.assertTrue({200103,201003,200903,70003,50001,50002}<=templates)
         search=struct.pack('>Q',cargo_uid)
         self.assertEqual(parcels.handle(0x656f,search),[])
-        game.player_position=(position[0]-2047,position[1]+3363,position[2]-712)
-        self.assertEqual(parcels.handle(0x656f,search),[parcels.contents(entity)])
+        # A live Thai client searched 122 metres from the original landing
+        # transform. Replay that offset and use the same cargo ID for pickup.
+        game.player_position=(position[0]+10956,position[1]+5340,position[2]-1626)
+        self.assertIsNone(parcels.handle(0x656f,struct.pack('>Q',flight.airborne_cargo)))
+        (contents_id,contents),=parcels.handle(0x656f,search)
+        self.assertEqual(contents_id,0x3b61)
+        self.assertEqual(struct.unpack_from('>5I',contents,8),(1,weapon.kind,weapon.template,1,0))
         position,items=parcels.parcels[entity]
         self.assertEqual(position,game.player_position)
         self.assertTrue(all(stack.position==position for stack in items.values()))
+        self.assertEqual(drops.tick(241),[])
+        self.assertTrue(cover.clear(*ray))
+        x,y,z=position
+        self.assertFalse(cover.clear((x-300,y,z+80),(x+300,y,z+80)))
         request=struct.pack('>IIQBHB3iB',entity,1,game.actor_uid,0,0,1,*position,0)
         self.assertEqual([mid for mid,_ in parcels.handle(0x3b63,request)],[0x3e82,0x3b64,0x3b61])
         self.assertEqual(game.inventory.items[1,1],weapon)
+        self.assertEqual(game.weapon_magazine((1,1)),WEAPONS[weapon.template].capacity)
         self.assertEqual(parcels.handle(0x3b63,request),[parcels.contents(entity)])
         self.assertEqual([mid for mid,_ in drops.tick(520)],[0x4a6,0x654b,0x6564])
         self.assertEqual([mid for mid,_ in drops.tick(526)],[0x654b,0x6563])
         self.assertEqual(drops.tick(538.99),[(0x654c,struct.pack('>Q',drops.flight.aircraft))])
-        self.assertEqual([mid for mid,_ in drops.tick(539)],[0x654c,0x654b,0x6571,0x6546])
+        self.assertEqual([mid for mid,_ in drops.tick(539)],[0x654c,0x654c,0x654b,0x6571,0x6546])
         self.assertNotIn(entity,parcels.parcels)
         self.assertTrue(cover.clear(*ray))
 
