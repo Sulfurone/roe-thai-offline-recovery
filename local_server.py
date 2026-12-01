@@ -19,7 +19,7 @@ import time
 import traceback
 import webbrowser
 from tpdu import FrameReader, FrameWriter, auth_info, decrypt, encrypt, frame
-from thai_profile import LocalCharacter, empty_world, save_submission, world_record
+from thai_profile import LocalCharacter, empty_world, save_submission, scene_with_vitals, world_record
 from offline_environment import (EnvironmentSchedule, MatchWeather, NATIVE_WEATHER_IDS,
                                  WeatherDelivery, WeatherSchedule, environment_clock,
                                  environment_weather, synchronize_lobby_clock)
@@ -977,6 +977,9 @@ def main():
                             emit('aircraft_scene_origin_sent',position=aircraft_origin)
                         if character is not None:
                             body = character.scene_body(body, struct.unpack_from('>Q', world_body, 12)[0])
+                        if gameplay is not None and gameplay.vitals_enabled:
+                            body = scene_with_vitals(body,gameplay.actor_uid,current=gameplay.vitals.current,
+                                                     maximum=gameplay.vitals.maximum)
                     return body
 
                 def send_gameplay_timers():

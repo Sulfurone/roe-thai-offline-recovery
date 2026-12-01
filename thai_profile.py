@@ -56,6 +56,24 @@ def empty_world(world, tail_bytes):
     return world[:8] + bytes(4) + world[-tail_bytes:]
 
 
+def scene_with_vitals(body, actor_uid, *, current, maximum):
+    """Seed both health fields in the local actor's Thai match scene."""
+    if len(body) < 40 or struct.unpack_from('>Q', body, 28)[0] != actor_uid:
+        raise ValueError('Expected the Thai match scene for the local actor')
+    _, look_start = read_name(body, 36)
+    look_end = appearance_end(body, look_start)
+    # The original scene consumer initializes the maximum used by SetHealRatio.
+    # Subsequent 1069 health deltas update a different maximum in the HUD.
+    hp_offset = look_end + 28
+    max_hp_offset = look_end + 283
+    if len(body) < max_hp_offset + 4:
+        raise ValueError('Truncated Thai scene health fields')
+    updated = bytearray(body)
+    struct.pack_into('>I', updated, hp_offset, current)
+    struct.pack_into('>I', updated, max_hp_offset, maximum)
+    return bytes(updated)
+
+
 @dataclass(frozen=True)
 class LocalCharacter:
     name: bytes  # Native UTF-8, including the NUL terminator.

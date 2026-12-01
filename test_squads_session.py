@@ -15,6 +15,7 @@ from unittest.mock import patch
 import local_server
 from offline_bot_squads import BotSquads
 from offline_bots import BotRoster, POSITION_MARKER
+from offline_gameplay import ACTOR_UID
 from offline_peer_messages import ACTOR_ALIVE, ACTOR_END_RESCUE, actor_status
 from test_control_panel import jeep_template
 from test_native_lobby import team_template
@@ -63,8 +64,17 @@ class SquadSessionTests(unittest.TestCase):
             if native_lobby:
                 team = root/'team.bin'
                 team.write_bytes(team_template())
+                scene = root/'scene.bin'
+                avatar = bytes(28) + struct.pack('>QI',ACTOR_UID,2) + b'T\0' + bytes(140)
+                scene_tail = bytearray(707)
+                struct.pack_into('>I',scene_tail,28,100)
+                struct.pack_into('>I',scene_tail,283,100)
+                scene.write_bytes(avatar+scene_tail)
+                struct.pack_into('>I',scene_tail,28,1000)
+                struct.pack_into('>I',scene_tail,283,1000)
+                expected_scene=avatar+scene_tail
                 argv.extend(['--native-lobby', '--team-body-file', str(team),
-                             '--push-after-team', f'0x0dcf:{ready}'])
+                             '--push-after-team', f'0x0dcf:{scene}'])
             output=io.StringIO();errors=queue.Queue()
             handle=BotSquads.handle
             prepared=[]
@@ -118,7 +128,7 @@ class SquadSessionTests(unittest.TestCase):
                             send(0x702d,fill_flag)
                             self.assertEqual(receive(),(0x702e,bytes(4)+fill_flag))
                             send(0x6e29,struct.pack('>I',3))
-                            self.assertEqual(receive(),(0x0dcf,ready.read_bytes()))
+                            self.assertEqual(receive(),(0x0dcf,expected_scene))
                             send(0x0dcd,struct.pack('>I',1))  # Match scene.
                         send(0x2a,struct.pack('>I3i',1,325800,271700,6505))
                         deadline=time.monotonic()+3
