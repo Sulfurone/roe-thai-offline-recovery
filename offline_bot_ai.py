@@ -179,6 +179,7 @@ class BotAI:
     RIVAL_GRACE = 20.
     RIVAL_DISTANCE = 8000
     RIVAL_INTERVAL = 3.
+    ALLY_FIRE_INTERVAL = 1.25
     SHOT_SECONDS=.12
     MEMORY_SECONDS=12.
     SEARCH_RADIUS=425
@@ -644,16 +645,17 @@ class BotAI:
         return self.stop_firing(brain)+self.walk_towards(brain.uid,destination,dt,
                                                         speed=self.RUN_SPEED,arrival=450)
 
-    def enemy_in_sight(self,uid,point,now,active,rivals):
+    def enemy_in_sight(self,uid,point,now,active,rivals,*,preferred=None):
         if active and self.player_in_sight(uid,point):
             return self.game.actor_uid
-        return self.find_rival(uid,point,(*point[:2],point[2]+150),now) if rivals else None
+        return self.find_rival(uid,point,(*point[:2],point[2]+150),now,preferred=preferred) if rivals else None
 
     def observe(self,brain,point,now,active,rivals):
         g=self.game
         if now>=brain.sense_at:
             brain.sense_at=now+.2
-            opponent=self.enemy_in_sight(brain.uid,point,now,active,rivals)
+            opponent=self.enemy_in_sight(brain.uid,point,now,active,rivals,
+                                         preferred=brain.opponent if brain.visible else None)
             if opponent!=brain.opponent and (brain.phase!='hunt_player' or opponent==g.actor_uid):
                 brain.phase='search'
                 brain.target=None
@@ -853,7 +855,10 @@ class BotAI:
         return (actor is not None and not actor.get('airborne') and self.bots.vitals[uid].current
                 and now >= actor.get('landed_at', actor.get('created', now)) + grace)
 
-    def find_rival(self, uid, point, origin, now):
+    def find_rival(self, uid, point, origin, now, *, preferred=None):
+        ally = self.bots.same_team(uid, self.game.actor_uid)
+        if not ally:
+            preferred = None
         nearby = []
         for other, actor in self.bots.actors.items():
             if other == uid or self.bots.same_team(uid,other) or not self.rival_ready(other,now,observer=uid):
@@ -861,8 +866,8 @@ class BotAI:
             feet = actor['position']
             distance = math.dist(point, feet)
             if 100 <= distance <= self.RIVAL_DISTANCE:
-                nearby.append((distance, other, (*feet[:2], feet[2] + 90)))
-        for _, other, target in sorted(nearby)[:3]:
+                nearby.append((other != preferred, distance, other, (*feet[:2], feet[2] + 90)))
+        for _, _, other, target in sorted(nearby)[:8 if ally else 3]:
             if self.sight_clear(origin,target,close_smoke=True):
                 return other
         return None
@@ -938,6 +943,8 @@ class BotAI:
             self.offscreen_search_cursor+=1
             if hunter not in selected:
                 selected.append(hunter)
+        allies=[uid for uid in hidden if self.bots.same_team(uid,self.game.actor_uid)]
+        selected=list(dict.fromkeys(allies+selected))
         for uid in selected:
             actor=self.bots.actors[uid]
             brain=self.brain_for(uid,now)
@@ -950,9 +957,7 @@ class BotAI:
             point=actor['position']
             origin=(*point[:2],point[2]+150)
             follows_player=self.squads and self.squads.follows_player(uid)
-            pickup_pending=(follows_player and self.driving is not None
-                            and self.driving.pickup_vehicle(uid,now) is not None)
-            if pickup_pending or not follows_player and self.outside_circle(point,zone):
+            if not follows_player and self.outside_circle(point,zone):
                 brain.opponent=None
                 brain.visible=False
                 brain.last_known=None
@@ -970,8 +975,8 @@ class BotAI:
                 replies.extend(self.walk_towards(uid,brain.last_known,elapsed,speed=self.RUN_SPEED,
                                                  arrival=1800))
                 continue
-            victim=(self.find_rival(uid,point,origin,now) if self.rival_ready(uid,now)
-                    and not self.in_water(point) else None)
+            victim=(self.find_rival(uid,point,origin,now,preferred=brain.opponent if brain.visible else None)
+                    if self.rival_ready(uid,now) and not self.in_water(point) else None)
             brain.opponent=victim
             brain.visible=victim is not None
             brain.sense_at=0  # Recheck immediately when entering local detail.
@@ -1015,7 +1020,7 @@ class BotAI:
             feet = self.bots.actors[victim]['position']
             aim = self.smoke_aim(origin,self.aim_at(origin,(*feet[:2],feet[2]+90)))
             brain.magazine -= 1
-            brain.rival_at = now + self.RIVAL_INTERVAL
+            brain.rival_at = now + (self.ALLY_FIRE_INTERVAL if uid in allies else self.RIVAL_INTERVAL)
             self.hear_shot(origin,now,shooter=uid)
             if self.actor_impact(origin, aim, feet,target_uid=victim) is not None:
                 replies.extend(self.damage_rival(uid, victim, brain.weapon))
@@ -1023,6 +1028,9 @@ class BotAI:
 
     def follow_squad(self, brain, now, dt, *, engaging=False):
         follows_player=self.squads and self.squads.follows_player(brain.uid)
+        # Suspend movement orders while a visible opponent is in firing range.
+        if follows_player and engaging:
+            return None
         if follows_player and self.driving is not None:
             car=self.driving.pickup_vehicle(brain.uid,now)
             if car is not None:
@@ -1032,10 +1040,6 @@ class BotAI:
                     return self.stop_firing(brain)+board
                 return self.walk_towards(brain.uid,car.vehicle_position,dt,speed=self.RUN_SPEED,arrival=300)
         if follows_player:
-            # A visible enemy can interrupt formation movement and Q orders.
-            # The order remains available once the fight is over.
-            if engaging:
-                return None
             destination=self.squads.waypoint_destination(now)
             if destination is not None:
                 brain.phase='follow_waypoint'
@@ -1696,7 +1700,9 @@ class BotAI:
             brain.phase='cooldown'
             brain.deadline=now+self.FIRE_INTERVAL+(.3 if self.bots.streamed else 0)
             if not is_player:
-                brain.rival_at = now + self.RIVAL_INTERVAL
+                interval=(self.ALLY_FIRE_INTERVAL if self.bots.same_team(uid,g.actor_uid)
+                          else self.RIVAL_INTERVAL)
+                brain.rival_at = now + interval
             # Aim is locked during reaction time: lateral movement can dodge
             # this approximation, rather than granting unavoidable hits.
             impact = (self.player_impact(origin,aim) if is_player else

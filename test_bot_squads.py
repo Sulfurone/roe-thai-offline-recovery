@@ -368,6 +368,8 @@ class SquadTests(unittest.TestCase):
                     bots.actors[uid]['position']=(120000+index*25,120300,6505)
                 enemy=allies[-1]+1
                 bots.actors[enemy]['position']=(120000,120300,6505)
+                for uid in range(enemy+1,enemy+4):
+                    bots.actors[uid]['position']=(160000,160000,6505)
 
                 control.handle(0x6541,struct.pack('>QI',car.vehicle_uid,1))
                 self.assertTrue(game.seated)
@@ -519,6 +521,66 @@ class SquadTests(unittest.TestCase):
                     expected_phase='follow_squad' if order=='follow' else 'follow_waypoint'
                     self.assertEqual(ai.brains[ally].phase,expected_phase)
                     self.assertEqual(bots.actors[ally]['position']==start,order=='hold_at_ping')
+
+    def test_ally_fights_before_answering_the_vehicle_horn(self):
+        for detailed in (True,False):
+            with self.subTest(detailed=detailed):
+                game,bots,squads,ai,population=setup()
+                control=population.control
+                control.bot_ai=ai
+                control.vehicle_template=jeep_template()
+                control.spawn_vehicle(game.player_position,101)
+                car=next(iter(control.vehicles.values()))
+                control.handle(0x6541,struct.pack('>QI',car.vehicle_uid,1))
+                self.assertTrue(game.seated)
+                ai.driving.summon_passengers(car,100)
+                ai.AIM_SECONDS=ai.AIM_ERROR_DEGREES=0
+
+                ally,enemy=bots.FIRST_UID,bots.FIRST_UID+3
+                for uid in (*squads.members(game.actor_uid)[2:],*range(enemy+1,enemy+4)):
+                    bots.vitals[uid].current=0
+                start=(120000,120300,6505)
+                bots.actors[ally].update(position=start,origin=start)
+                bots.actors[enemy]['position']=(121500,120300,6505)
+                if not detailed:
+                    bots.active.discard(ally)
+                    ai.offscreen_cursor=1
+
+                hits=[]
+                for now in (100,100.25,100.5):
+                    ai.tick(now)
+                    hits.extend(event for event in ai.events if event.get('shooter_uid')==ally)
+                    self.assertNotIn(ally,ai.driving.passengers)
+                self.assertTrue(any(hit['target_uid']==enemy for hit in hits))
+                self.assertEqual(bots.actors[ally]['position'],start)
+
+                bots.vitals[enemy].current=0
+                bots.active.add(ally)
+                ai.tick(101)
+                self.assertIn(ally,ai.driving.passengers)
+
+    def test_ally_keeps_a_visible_target_and_looks_past_hidden_enemies(self):
+        _,bots,_,ai,_=setup()
+        ally=bots.FIRST_UID
+        first_enemy=ally+3
+        positions=[(121000+index*400,121000,6505) for index in range(4)]
+        for uid,position in enumerate(positions,first_enemy):
+            bots.actors[uid]['position']=position
+        point=bots.actors[ally]['position']
+        brain=ai.brain_for(ally,100)
+        visible_x={positions[-1][0]}
+        with patch.object(ai,'sight_clear',side_effect=lambda _,target,**kwargs: target[0] in visible_x):
+            self.assertTrue(ai.observe(brain,point,100,False,True)[2])
+            self.assertEqual(brain.opponent,first_enemy+3)
+            brain.phase='aim'
+            visible_x.add(positions[0][0])
+            ai.observe(brain,point,100.25,False,True)
+            self.assertEqual(brain.opponent,first_enemy+3)
+            self.assertEqual(brain.phase,'aim')
+            visible_x.remove(positions[-1][0])
+            ai.observe(brain,point,100.5,False,True)
+            self.assertEqual(brain.opponent,first_enemy)
+            self.assertEqual(brain.phase,'search')
 
     def test_only_fresh_observations_are_shared_and_friends_cannot_be_reported(self):
         game,bots,squads,_,_=setup()

@@ -25,7 +25,7 @@ class ZoneDamageTests(unittest.TestCase):
     def test_unloaded_bot_still_sends_native_circle_broadcast_once(self):
         game,bots,_,uid=fixture()
         bots.streamed=True
-        bots.vitals[uid].current=10
+        bots.vitals[uid].current=5
         x,y,_=game.player_position
         schedule=SimpleNamespace(game=game,circle_at=lambda now:(x,y,150),stage_at=lambda now:(0,),plan=ZonePlan(
             Circle(x,y,200),(ZoneStage(Circle(x,y,150),1,1),)))
@@ -52,11 +52,11 @@ class ZoneDamageTests(unittest.TestCase):
     def test_boundary_damage_and_delayed_tick_has_no_burst(self):
         g,b,s,z=self.setup_world()
         self.assertEqual(z.tick(10),[])
-        z.tick(11);self.assertEqual((g.vitals.current,b.vitals[2].current,b.vitals[3].current),(1000,990,1000))
+        z.tick(11);self.assertEqual((g.vitals.current,b.vitals[2].current,b.vitals[3].current),(1000,995,1000))
         g.player_position=(1750,1000,7000)
         z.tick(14);self.assertEqual(g.vitals.current,1000)  # exactly on boundary
-        z.tick(15);self.assertEqual(g.vitals.current,990)
-        z.tick(50);self.assertEqual(g.vitals.current,980)
+        z.tick(15);self.assertEqual(g.vitals.current,995)
+        z.tick(50);self.assertEqual(g.vitals.current,990)
     def test_closed_circle_damages_even_at_the_center(self):
         g,b,_,_=self.setup_world()
         schedule=SimpleNamespace(game=g,circle_at=lambda now:(1000,1000,0),stage_at=lambda now:(5,))
@@ -72,14 +72,14 @@ class ZoneDamageTests(unittest.TestCase):
                                  plan=SimpleNamespace(stages=range(5)))
         z=ZoneDamage(schedule)
         z.tick(10)
-        for stage,expected in enumerate((10,20,40,70,100)):
+        for stage,expected in enumerate((5,10,25,50,100)):
             z.tick(11+stage)
             self.assertEqual(z.events[0]['damage'],expected)
     def test_stale_player_not_damaged_and_death_sent_once(self):
         g,b,s,z=self.setup_world();g.require_self_position_for_drop=True
-        g.player_position=(2500,1000,7000);g.vitals.current=10;b.vitals[2].current=10
+        g.player_position=(2500,1000,7000);g.vitals.current=5;b.vitals[2].current=5
         z.tick(10);packets=z.tick(11)
-        self.assertEqual(g.vitals.current,10)
+        self.assertEqual(g.vitals.current,5)
         self.assertEqual([m for m,_ in packets].count(0x533),1)
         g.accept_self_position(g.player_position,now=12)
         packets=z.tick(12);self.assertEqual(g.vitals.current,0)
@@ -95,10 +95,10 @@ class ZoneDamageTests(unittest.TestCase):
         damage.tick(10)
         g.player_position=(2500,1000,7000)
         damage.tick(11)
-        self.assertEqual(g.vitals.current,990)
+        self.assertEqual(g.vitals.current,995)
         control.active_vehicle=None
         damage.tick(12)
-        self.assertEqual(g.vitals.current,990)
+        self.assertEqual(g.vitals.current,995)
     def test_server_rejects_damage_without_plan_and_vitals(self):
         import local_server
         for argv in (["local_server.py","--world-zone-damage"],

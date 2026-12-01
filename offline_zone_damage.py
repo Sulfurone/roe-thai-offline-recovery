@@ -7,7 +7,7 @@ from offline_peer_messages import ACTOR_DOWNED, actor_status
 
 class ZoneDamage:
     PERIOD=1.0
-    STAGE_DAMAGE=(10,20,40,70,100)
+    STAGE_DAMAGE=(5,10,25,50,100)
     CLOSED_DAMAGE=150
 
     def __init__(self,schedule,bots=None,control=None):

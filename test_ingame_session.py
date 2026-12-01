@@ -788,7 +788,7 @@ class IngameSessionTests(unittest.TestCase):
                         self.assertEqual(decoded[-1][3:6],(300000,271700,500.) if zone_damage else (326000,271700,10000.))
                         if zone_damage:
                             values=[struct.unpack('>QBBBII',body)[-2] for body in life_packets if struct.unpack_from('>Q',body)[0]==256]
-                            self.assertTrue(any(hp<1000 for hp in values),values)
+                            self.assertIn(995,values)
                     if native_result and not ai:
                         # The real client queries its team after closing the result screen.
                         send(0x702f, b'\0')
