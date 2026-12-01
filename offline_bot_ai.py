@@ -218,6 +218,7 @@ class BotAI:
         self.rescue_smokes = {}
         self.smoke_clouds = []
         self.smoke_serial = 0x80000000
+        self.bullet_cover = None
         self.driving = BotDriving(population, bots, visibility) if getattr(population, 'control', None) else None
         bots.external_motion=True
         bots.motion_tick=self.motion_tick
@@ -676,7 +677,7 @@ class BotAI:
         impact=tuple(a+t*d for a,d in zip(origin,delta))
         if (math.dist(impact[:2],point[:2])>55 or not point[2]-20<=impact[2]<=point[2]+body_top
                 or not self.smoke_clear(origin,impact,close_smoke=True)
-                or not self.visibility.clear(origin,impact)):return None
+                or not self.bullet_clear(origin,impact)):return None
         return impact
 
     def player_impact(self, origin, aim):
@@ -848,7 +849,10 @@ class BotAI:
         if not self.smoke_clear(origin,target,close_smoke=close_smoke):
             return False
         check = getattr(self.visibility, 'sight_clear', self.visibility.clear)
-        return check(origin, target)
+        return (self.bullet_cover is None or self.bullet_cover.clear(origin,target)) and check(origin,target)
+
+    def bullet_clear(self, origin, target):
+        return (self.bullet_cover is None or self.bullet_cover.clear(origin,target)) and self.visibility.clear(origin,target)
 
     def damage_rival(self, shooter, victim, weapon):
         if self.bots.same_team(shooter,victim):return []
@@ -1625,7 +1629,7 @@ class BotAI:
             target=(*feet[:2],feet[2]+90)
             if (aim is None or math.dist(origin,aim)<1 or distance>fire_distance
                     or not self.smoke_clear(origin,target,close_smoke=True)
-                    or not self.visibility.clear(origin,aim)):
+                    or not self.bullet_clear(origin,aim)):
                 brain.phase='search'
                 continue
             if self.bots.streamed and sum(other.firing is not None and now<other.stop_at

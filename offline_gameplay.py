@@ -46,6 +46,7 @@ class OfflineGameplay:
     seated: bool = False
     seat: int = 0
     vehicle_position: tuple = (326400,272200,6501)
+    vehicle_rotation: tuple = field(default=(0.,0.,0.,1.),init=False)
     player_position: tuple = (325800,271700,7054)
     auto_board: bool = False
     auto_board_delay: float = 0
@@ -276,7 +277,15 @@ class OfflineGameplay:
         if not self.vehicle_announced:
             self.auto_board_not_before=time.monotonic()+self.auto_board_delay
         self.vehicle_position=position
+        if len(body)>=start+41:
+            self.observe_vehicle_rotation(body,start+25)
         self.vehicle_announced=True
+
+    def observe_vehicle_rotation(self,body,offset):
+        rotation=struct.unpack_from('>4f',body,offset)
+        length=math.hypot(*rotation)
+        if .99<=length<=1.01:
+            self.vehicle_rotation=tuple(value/length for value in rotation)
 
     def can_auto_board(self,now=None):
         # The unoccupied glider does not send car physics reports. Its
@@ -824,6 +833,8 @@ class OfflineGameplay:
             position = struct.unpack_from('>3i',body,13)
             if uid == self.vehicle_uid and all(abs(x)<2000000 for x in position):
                 self.vehicle_position = position
+                if len(body)>=69:
+                    self.observe_vehicle_rotation(body,53)
                 self.vehicle_ready = True
                 if self.can_auto_board():
                     self.auto_board = False

@@ -20,11 +20,15 @@ PICKUP_SECONDS = 20.
 BOARD_MAX_SPEED = 250  # cm/s
 
 
-def remote_car_motion(uid, tick, position, velocity, heading):
+def car_rotation(heading):
     # The Thai land-vehicle models face local +Y. Navigation headings use +X
     # as zero, so rotate the vehicle's forward axis onto the movement vector.
     half_yaw = (heading - math.pi / 2) / 2
-    rotation = (0., 0., math.sin(half_yaw), math.cos(half_yaw))
+    return (0.,0.,math.sin(half_yaw),math.cos(half_yaw))
+
+
+def remote_car_motion(uid, tick, position, velocity, heading):
+    rotation=car_rotation(heading)
     body = struct.pack('>QIB3iB6f3B4f', uid, tick, 0, *position, 0,
                        *velocity, 0., 0., 0., 0, 0, 0, *rotation)
     return 0x6575, body
@@ -291,6 +295,7 @@ class BotDriving:
             trip.blocked_at = None
             velocity = tuple((b - a) / elapsed for a, b in zip(start, end))
             car.vehicle_position = actor['position'] = end
+            car.vehicle_rotation = car_rotation(heading)
             actor['heading'] = trip.heading = heading
             trip.speed = speed
             replies.append(remote_car_motion(trip.vehicle, tick, end, velocity, heading))

@@ -11,6 +11,7 @@ import time
 
 from offline_hit_reports import character_hit
 from offline_armour import local_region
+from offline_bullet_cover import bullet_path_clear
 from offline_weapons import MUZZLE_VELOCITIES,WEAPONS
 
 
@@ -46,6 +47,7 @@ class Shot:
     scene: tuple | None = None
     scene_applied: bool = False
     crouched_targets: frozenset[int] | None = None
+    cover: tuple = ()
 
 
 class BotCombat:
@@ -73,6 +75,7 @@ class BotCombat:
         self.shot_check=None
         self.facing=None
         self.scene_damage=None
+        self.bullet_cover=None
 
     def record_facing(self,body,now=None):
         """Remember the client's original 0x002F horizontal facing vector."""
@@ -162,6 +165,7 @@ class BotCombat:
             point=(origin[0]+along*unit[0],origin[1]+along*unit[1],
                    origin[2]+along*unit[2]-drop*along**2)
             if not self.visibility.clear(previous,point):return None,'blocked'
+            if any(body.blocks(previous,point) for body in shot.cover):return None,'dynamic_cover'
             previous=point
         return (uid,foot,previous,distance,activation),'awaiting_collision'
 
@@ -189,13 +193,24 @@ class BotCombat:
         # Delayed reports and the fallback must use the pose this shot saw,
         # even if the rescue ends before the server resolves the hit.
         crouched=frozenset(uid for uid,_ in self.bots.active_actors() if self.bots.is_crouching(uid))
-        shot=Shot(now,origin,aim,item.template,serial,crouched_targets=crouched)
+        cover=()
+        if self.bullet_cover is not None:
+            own_vehicle=None
+            if g.seated:
+                control=self.bullet_cover.control
+                own_vehicle=(control.active_vehicle if control is not None else None) or g.vehicle_uid
+            cover=self.bullet_cover.snapshot(firing_vehicle=own_vehicle)
+        shot=Shot(now,origin,aim,item.template,serial,crouched_targets=crouched,cover=cover)
         if self.visibility is not None:
             fallback_aim=shot.aim if g.seated else self.fallback_aim(shot)
             shot.fallback,reason=self.ray_hit(shot,now,fallback_aim)
             if self.scene_damage is not None:
                 shot.scene=self.scene_damage.trace(origin,fallback_aim,MUZZLE_VELOCITIES[shot.weapon],
                     self.GRAVITY,self.SHOTGUN_RANGE if self.is_shotgun(shot) else self.MAX_RANGE)
+                if shot.scene is not None:
+                    drop=.5*self.GRAVITY*(shot.scene[-1]/MUZZLE_VELOCITIES[shot.weapon])**2
+                    if not bullet_path_clear(shot.cover,origin,shot.scene[2],drop):
+                        shot.scene=None
                 if shot.scene is not None and shot.fallback is not None:
                     if shot.scene[-1] < shot.fallback[3]:shot.fallback=None
                     else:shot.scene=None
@@ -300,6 +315,8 @@ class BotCombat:
         tolerance=100+distance*self.PELLET_SLOPE if shotgun else 100
         if not 0<=distance<=limit or min(lateral,corrected)>tolerance:
             return reject('shot_trajectory',h.target_uid)
+        if not bullet_path_clear(candidate.cover,candidate.origin,h.impact,drop):
+            return reject('dynamic_cover',h.target_uid)
         if (not hp.downed and self.crouched_for_shot(candidate,h.target_uid)
                 and h.impact[2]-p[2]>CROUCH_MAX_HEIGHT):
             return reject('impact_above_crouched_target',h.target_uid)

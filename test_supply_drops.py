@@ -5,6 +5,7 @@ import unittest
 
 from offline_armour import absorb_bullet
 from offline_bot_parcels import WorldParcels
+from offline_bullet_cover import BulletCover
 from offline_supply_drops import SupplyDrops
 from offline_zone_schedule import ZonePlan,ZoneSchedule
 from offline_weapons import WEAPONS,is_weapon
@@ -88,6 +89,9 @@ class SupplyTests(unittest.TestCase):
         started=drops.tick(220)
         self.assertEqual([mid for mid,_ in started],[0x4a6,0x654b,0x6564])
         flight=drops.flight
+        cover=BulletCover(game,supplies=drops)
+        x,y,z=flight.landing
+        ray=((x-300,y,z+80),(x+300,y,z+80))
         circle=zones.plan.stages[0].target
         self.assertLess(math.dist((circle.x,circle.y),flight.landing[:2]),circle.radius)
         self.assertEqual(struct.unpack('>3iB3iB',started[0][1]),(*flight.landing[:2],flight.start[2],0,0,0,0,0))
@@ -98,8 +102,10 @@ class SupplyTests(unittest.TestCase):
         cargo_body=cargo[0][1]
         self.assertEqual(struct.unpack_from('>I',cargo_body,12+struct.unpack_from('>I',cargo_body,8)[0])[0],501)
         self.assertFalse(parcels.parcels)
+        self.assertTrue(cover.clear(*ray))
         self.assertEqual([mid for mid,_ in drops.tick(232)],[0x654c])
         landed=drops.tick(239)
+        self.assertFalse(cover.clear(*ray))
         self.assertEqual([mid for mid,_ in landed],[0x654b,0x6571,0x6546])
         cargo_uid=flight.aircraft+1
         self.assertEqual(landed[1][1],struct.pack('>QI',cargo_uid,next(iter(parcels.parcels))))
@@ -130,6 +136,7 @@ class SupplyTests(unittest.TestCase):
         self.assertEqual(drops.tick(538.99),[(0x654c,struct.pack('>Q',drops.flight.aircraft))])
         self.assertEqual([mid for mid,_ in drops.tick(539)],[0x654c,0x654b,0x6571,0x6546])
         self.assertNotIn(entity,parcels.parcels)
+        self.assertTrue(cover.clear(*ray))
 
     def test_waits_for_dry_ground_and_does_not_spawn_after_death(self):
         water=Terrain()

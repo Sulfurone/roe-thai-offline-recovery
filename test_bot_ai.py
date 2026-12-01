@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from offline_bot_ai import BotAI
+from offline_bullet_cover import BulletCover
 from offline_peer_messages import peer_equipment,peer_fire
 from offline_visibility import StaticVisibility
 from test_combat import fixture
@@ -29,6 +30,31 @@ def setup():
 
 
 class PeerMessageTests(unittest.TestCase):
+    def test_dynamic_cover_blocks_bot_sight_and_bullets_already_aimed(self):
+        from test_control_panel import jeep_template
+        game,bots,ai,uid=setup()
+        point=(326600,271700,6505)
+        bots.actors[uid]['position']=point
+        origin=(*point[:2],point[2]+150)
+        target=(*game.player_position[:2],game.player_position[2]+90)
+        control=ControlSession(game,jeep_template())
+        supplies=SimpleNamespace(landed={})
+        ai.bullet_cover=BulletCover(game,control,supplies)
+        self.assertTrue(ai.player_in_sight(uid,point))
+        self.assertIsNotNone(ai.player_impact(origin,target))
+        for kind in ('vehicle','supply'):
+            with self.subTest(kind=kind):
+                center=(326100,271700,6530)
+                if kind=='vehicle':
+                    control.spawn_vehicle(center)
+                else:
+                    supplies.landed[1]=SimpleNamespace(position=center)
+                self.assertFalse(ai.player_in_sight(uid,point))
+                self.assertIsNone(ai.player_impact(origin,target))
+                control.vehicles.clear()
+                supplies.landed.clear()
+                self.assertIsNotNone(ai.player_impact(origin,target))
+
     def test_remote_equipment_and_fire_use_distinct_messages_and_quantities(self):
         message,body=peer_equipment(256,300,magazine=29)
         self.assertEqual(message,0x547)

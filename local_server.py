@@ -32,6 +32,7 @@ from offline_population import WorldPopulation
 from offline_bots import BotRoster
 from offline_hit_reports import character_hit
 from offline_combat import BotCombat
+from offline_bullet_cover import BulletCover
 from offline_bot_ai import BotAI
 from offline_bot_parcels import BotParcels,WorldParcels
 from offline_supply_drops import SupplyDrops,supply_vehicle
@@ -883,6 +884,9 @@ def main():
                     else:glass=None
                     supplies = (SupplyDrops(gameplay,zones,parcels,supply_template,world_seed,bot_visibility)
                                 if supply_template is not None else None)
+                    if combat is not None:
+                        combat.bullet_cover=BulletCover(gameplay,control_session,supplies)
+                        if ai is not None:ai.bullet_cover=combat.bullet_cover
                     if control_session is not None:
                         control_session.zones=zones
                         control_session.supplies=supplies

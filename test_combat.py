@@ -3,6 +3,7 @@ import unittest
 from dataclasses import replace
 from types import SimpleNamespace
 from control_actions import ControlSession
+from offline_bullet_cover import BulletCover
 from offline_bots import BotRoster,POSITION_MARKER
 from offline_combat import BotCombat,death_packet,hit_feedback
 from offline_collision import Instance,Model,primitive
@@ -339,6 +340,76 @@ class CombatTests(unittest.TestCase):
         game.handle(0x6547,struct.pack('>I',1))
         self.assertFalse(shoot(game,combat,now=100.05,serial=1))
         self.assertEqual([mid for mid,_ in combat.handle(hit_body(),100.1)],[0x1069,0x11eb])
+        self.assertEqual(bots.vitals[uid].current,BotCombat.DAMAGE)
+
+    def test_car_and_airdrop_block_native_and_fallback_hits_at_the_time_of_fire(self):
+        for kind in ('vehicle','supply'):
+            with self.subTest(kind=kind):
+                game,bots,combat,uid=fixture()
+                center=(326100,271700,6505)
+                target=(326400,271700,6500)
+                bots.actors[uid]['position']=target
+                combat.visibility=StaticVisibility(FlatTerrain(),[])
+                control=ControlSession(game,jeep_template(),client_boarding=True)
+                supplies=SimpleNamespace(landed={})
+                if kind=='vehicle':
+                    control.spawn_vehicle(center,101)
+                else:
+                    supplies.landed[1]=SimpleNamespace(position=center)
+                combat.bullet_cover=BulletCover(game,control,supplies)
+                self.assertTrue(shoot(game,combat,serial=32))
+                self.assertEqual(combat.shot_check['result'],'dynamic_cover')
+                if kind=='vehicle':
+                    car,=control.vehicles.values()
+                    car.vehicle_position=(326100,272700,6505)
+                else:
+                    supplies.landed.clear()
+                self.assertEqual(combat.tick(100.2),[])
+                report=hit_body(shot_serial=32,target=target,impact=(*target[:2],6600))
+                self.assertEqual(combat.handle(report,100.25),[])
+                self.assertEqual(combat.last_event['reason'],'dynamic_cover')
+                self.assertEqual(bots.vitals[uid].current,2*BotCombat.DAMAGE)
+                self.assertTrue(shoot(game,combat,101,serial=33))
+                self.assertEqual([mid for mid,_ in combat.tick(101.2)],[0x1069,0x11eb])
+
+    def test_vehicle_cover_follows_reported_rotation_and_leaves_windows_exposed(self):
+        game,_,_,_=fixture()
+        control=ControlSession(game,jeep_template(),client_boarding=True)
+        control.spawn_vehicle((325800,271700,6500),101)
+        car,=control.vehicles.values()
+        cover=BulletCover(game,control)
+        lower=((325950,271300,6580),(325950,272100,6580))
+        self.assertTrue(cover.clear(*lower))
+        movement=bytearray(69)
+        struct.pack_into('>Q',movement,0,car.vehicle_uid)
+        struct.pack_into('>3i',movement,13,*car.vehicle_position)
+        struct.pack_into('>4f',movement,53,0,0,2**-.5,2**-.5)
+        control.handle(0x6549,movement)
+        self.assertFalse(cover.clear(*lower))
+        windows=((325800,271300,6650),(325800,272100,6650))
+        self.assertTrue(cover.clear(*windows))
+
+    def test_passenger_shot_can_leave_its_own_car_but_cannot_penetrate_another_car(self):
+        game,bots,combat,uid=fixture()
+        combat.visibility=StaticVisibility(FlatTerrain(),[])
+        control=ControlSession(game,jeep_template(),client_boarding=True)
+        control.spawn_vehicle(game.player_position)
+        own,=control.vehicles
+        control.handle(0x6541,struct.pack('>QI',own,2))
+        combat.bullet_cover=BulletCover(game,control)
+        self.assertTrue(shoot(game,combat))
+        self.assertEqual([mid for mid,_ in combat.handle(hit_body(),100.05)],[0x1069,0x11eb])
+        outside=struct.pack('>6fIB',325650,271700,6600,326800,271700,6600,1,0)
+        before=game.magazine
+        game.handle(0x11d3,outside)
+        self.assertTrue(combat.record_shot(outside,before,101))
+        self.assertEqual(combat.shot_check['result'],'dynamic_cover')
+        control.spawn_vehicle((326100,271700,6500))
+        target=(326400,271700,6500)
+        bots.actors[uid]['position']=target
+        self.assertTrue(shoot(game,combat,102,serial=2))
+        self.assertEqual(combat.shot_check['result'],'dynamic_cover')
+        self.assertEqual(combat.handle(hit_body(shot_serial=2,target=target,impact=(*target[:2],6600)),102.1),[])
         self.assertEqual(bots.vitals[uid].current,BotCombat.DAMAGE)
 
     def test_report_needs_the_consumed_shot_line_and_each_ticket_is_single_use(self):
