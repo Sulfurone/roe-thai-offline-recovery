@@ -120,11 +120,11 @@ class ZoneNavigation:
         return (*self.point(next_node),round(self.height(next_node)[0]))
 
 
-class ZoneDetour:
+class LocalDetour:
     """Resume the local collision search over several AI updates."""
 
     STEP = 300
-    LIMIT = 180
+    LIMIT = 320
     EXTENT = 20
 
     def __init__(self, start, destination):
@@ -139,9 +139,11 @@ class ZoneDetour:
         self.best_distance = math.dist(start[:2],destination[:2])
         self.edges = iter(())
 
-    def advance(self, visibility):
-        deadline = time.perf_counter() + .004
-        for _ in range(6):
+    def advance(self, visibility, deadline=None):
+        if deadline is None:
+            deadline = time.perf_counter() + .004
+        travel=getattr(visibility,'travel',visibility.walk)
+        for _ in range(20):
             edge = next(self.edges,None)
             if edge is None:
                 while self.frontier and len(self.visited)<self.LIMIT:
@@ -155,7 +157,13 @@ class ZoneDetour:
                 distance = math.dist(point[:2],self.destination[:2])
                 if distance<self.best_distance:
                     self.best,self.best_distance=cell,distance
-                if distance<=self.STEP or (math.dist(point[:2],self.start[:2])>=1400
+                if distance<=self.STEP:
+                    end=travel(point,(*self.destination[:2],point[2]))
+                    if end is not None:
+                        route=self.route(cell)
+                        if end!=point:route.append(end)
+                        return route
+                if (math.dist(point[:2],self.start[:2])>=1400
                         and distance+1000<math.dist(self.start[:2],self.destination[:2])):
                     return self.route()
                 self.edges=iter([(cell,(cell[0]+dx,cell[1]+dy)) for dx,dy in ZoneNavigation.STEPS])
@@ -165,7 +173,7 @@ class ZoneDetour:
                 point=self.positions[cell]
                 target=(self.start[0]+following[0]*self.STEP,
                         self.start[1]+following[1]*self.STEP,point[2])
-                accepted=getattr(visibility,'travel',visibility.walk)(point,target)
+                accepted=travel(point,target)
                 if accepted is not None:
                     water=is_swimming(visibility.terrain,accepted) if hasattr(visibility,'terrain') else False
                     cost=self.costs[cell]+math.dist(point,accepted)*(SWIM_COST if water else 1)
@@ -179,60 +187,10 @@ class ZoneDetour:
                 break
         return None
 
-    def route(self):
+    def route(self,cell=None):
         route=[]
-        cell=self.best
+        cell=self.best if cell is None else cell
         while cell!=(0,0):
             route.append(self.positions[cell])
             cell=self.parents[cell]
         return list(reversed(route))
-
-
-def local_route(visibility, start, destination):
-    step = 200
-    extent = 5
-    distance = math.dist(start[:2], destination[:2])
-    if distance < 1:
-        return []
-    reach = min(distance, step * extent)
-    goal = tuple(start[i] + (destination[i] - start[i]) * reach / distance for i in (0, 1))
-    goal_cell = tuple(round((goal[i] - start[i]) / step) for i in (0, 1))
-    frontier = [(math.dist(start[:2], goal), (0, 0))]
-    positions = {(0, 0): start}
-    costs = {(0, 0): 0.}
-    parents = {}
-    visited = set()
-    best=(0,0)
-    deadline = time.perf_counter() + .004
-    while frontier and len(visited) < 64 and time.perf_counter() < deadline:
-        _, cell = heapq.heappop(frontier)
-        if cell in visited:
-            continue
-        visited.add(cell)
-        point = positions[cell]
-        if math.dist(point[:2],goal)<math.dist(positions[best][:2],goal):
-            best=cell
-        if cell == goal_cell:
-            best=cell
-            break
-        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)):
-            following = cell[0] + dx, cell[1] + dy
-            if max(map(abs, following)) > extent or following in visited:
-                continue
-            target = (start[0] + following[0] * step, start[1] + following[1] * step, point[2])
-            accepted = getattr(visibility,'travel',visibility.walk)(point, target)
-            if accepted is None:
-                continue
-            water=is_swimming(visibility.terrain,accepted) if hasattr(visibility,'terrain') else False
-            cost = costs[cell] + math.dist(point, accepted)*(SWIM_COST if water else 1)
-            if cost >= costs.get(following, math.inf):
-                continue
-            positions[following] = accepted
-            costs[following] = cost
-            parents[following] = cell
-            heapq.heappush(frontier, (cost + math.dist(accepted[:2], goal), following))
-    route=[]
-    while best!=(0,0):
-        route.append(positions[best])
-        best=parents[best]
-    return list(reversed(route))

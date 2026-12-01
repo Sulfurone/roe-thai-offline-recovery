@@ -166,6 +166,9 @@ class StaticVisibility:
     def walk(self,start,end,*,water=False):
         if (len(start)!=3 or len(end)!=3 or any(not math.isfinite(v) or abs(v)>=2000000 for v in (*start,*end))
                 or math.dist(start,end)>2500):return None
+        # Validate the same whole-centimetre destination that the actor will
+        # occupy. Rounding after the checks can put its feet inside a collider.
+        end=(round(end[0]),round(end[1]),end[2])
         distance=math.dist(start[:2],end[:2])
         steps=max(1,math.ceil(distance/50))
         padding=35
@@ -189,4 +192,4 @@ class StaticVisibility:
             a,b=(x,y,height+35),(x,y,height+(100 if swimming else 135))
             if abs(b[2])>=2000000 or not self.geometry_clear(a,b,padding,'solid',bounds):return None
             previous=height
-        return round(end[0]),round(end[1]),round(previous)
+        return end[0],end[1],round(previous)

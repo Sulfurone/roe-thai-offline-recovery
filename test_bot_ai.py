@@ -105,6 +105,12 @@ class VisibilityTests(unittest.TestCase):
             def height_at(self,x,y):return None
         self.assertFalse(StaticVisibility(Unknown(),[]).clear((0,0,6600),(600,0,6600)))
 
+    def test_walk_rounds_destination_before_checking_collision(self):
+        data=StaticVisibility(Flat(),[(1000,1000,6580,100)])
+        start=(800,1000,6505)
+        self.assertEqual(data.walk(start,(864.4,1000,6505)),(864,1000,6505))
+        self.assertIsNone(data.walk(start,(864.6,1000,6505)))
+
     def test_own_scene_schema_and_complete_bounded_spheres_are_required(self):
         with tempfile.TemporaryDirectory() as folder:
             path=Path(folder)/'scene.xml'

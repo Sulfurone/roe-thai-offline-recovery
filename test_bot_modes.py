@@ -11,7 +11,8 @@ from test_bot_ai import setup
 from control_actions import ControlSession
 from offline_bots import MOTION_FLOAT, MOTION_STAND, MOTION_SWIM
 from offline_control import ControlHub,validate_command
-from offline_bot_navigation import ZoneDetour, ZoneNavigation
+from offline_bot_navigation import LocalDetour, ZoneNavigation
+from offline_collision import bounds_entry
 from offline_visibility import StaticVisibility
 from offline_vitals import Vitals
 from ingame_bridge import IngameMailbox
@@ -160,6 +161,9 @@ class BotModeTests(unittest.TestCase):
         ai.zone_navigation=navigation
         brain=ai.brain_for(uid,100)
         self.assertEqual(ai.zone_run_waypoint(brain,start,target,100),route[0])
+        brain.route=[route[0]]
+        self.assertEqual(ai.zone_run_waypoint(brain,start,target,107),route[0])
+        brain.route.clear()
         alternative=ai.zone_run_waypoint(brain,start,target,107)
         self.assertNotEqual(alternative,route[0])
         self.assertNotEqual(alternative,target)
@@ -176,7 +180,7 @@ class BotModeTests(unittest.TestCase):
         visibility=SimpleNamespace(walk=walk)
         start=(10000,10000,6505)
         target=(15000,10000,6505)
-        search=ZoneDetour(start,target)
+        search=LocalDetour(start,target)
         self.assertIsNone(search.advance(visibility))
         for _ in range(500):
             route=search.advance(visibility)
@@ -185,6 +189,82 @@ class BotModeTests(unittest.TestCase):
         self.assertGreater(route[-1][0],11000)
         self.assertTrue(any(abs(y-10000)>=1550 for _,y,_ in route))
         self.assertTrue(all(walk(a,b) for a,b in zip([start]+route,route)))
+
+    def test_following_reuses_its_detour_when_the_leader_moves(self):
+        _,bots,ai,uid=setup()
+        start=(10000,10000,6505)
+        goal=(15000,10000,6505)
+        walls=(((10700,8500,6400),(10900,11500,6700)),
+               ((9000,8400,6400),(10900,8500,6700)),
+               ((9000,11500,6400),(10900,11600,6700)))
+
+        def walk(a,b):
+            b=tuple(map(round,b))
+            if any(bounds_entry(a,b,lower,upper) is not None for lower,upper in walls):
+                return None
+            return b
+
+        actor=bots.actors[uid]
+        actor['position']=start
+        brain=ai.brain_for(uid,100)
+        brain.phase='follow_squad'
+        ai.visibility=SimpleNamespace(walk=walk)
+        leader_moved=False
+        positions=[start]
+        for tick in range(420):
+            ai.previous_tick=now=100+tick*.1
+            ai.advance_navigation(now)
+            if brain.route and not leader_moved:
+                goal=(goal[0],goal[1]+750,goal[2])
+                leader_moved=True
+            ai.walk_towards(uid,goal,.1,speed=ai.RUN_SPEED)
+            positions.append(actor['position'])
+            if math.dist(actor['position'],goal)<ai.ARRIVAL_DISTANCE:break
+        self.assertTrue(leader_moved)
+        self.assertLess(min(x for x,_,_ in positions),9000)
+        self.assertLess(math.dist(actor['position'],goal),ai.ARRIVAL_DISTANCE)
+        self.assertTrue(all(walk(a,b) is not None for a,b in zip(positions,positions[1:])))
+
+    def test_remote_circle_movement_checks_dry_obstacles(self):
+        from test_bot_squads import setup as squad_setup
+        _,bots,_,ai,_=squad_setup(63)
+        bots.keep_loaded=True
+        ai.detailed=set()
+        ai.mode='patrol'
+        start=(10000,10000,6505)
+        goal=(15000,10000,6505)
+        for actor in bots.actors.values():actor['position']=goal
+        actor=bots.actors[bots.FIRST_UID]
+        actor['position']=start
+        wall=((10700,8450,6400),(11000,11550,6700))
+
+        def walk(a,b):
+            b=tuple(map(round,b))
+            return None if bounds_entry(a,b,*wall) is not None else b
+
+        ai.visibility=SimpleNamespace(walk=walk)
+        zone=SimpleNamespace(x=goal[0],y=goal[1],radius=300)
+        bots.zones=SimpleNamespace(migration_target=lambda _:zone)
+        for tick in range(420):
+            ai.previous_tick=now=100+tick*.1
+            ai.advance_navigation(now)
+            before=actor['position']
+            ai.offscreen_zone(now)
+            self.assertIsNotNone(walk(before,actor['position']))
+            if ai.inside_safe_zone(actor['position'],zone):break
+        self.assertTrue(ai.inside_safe_zone(actor['position'],zone))
+
+    def test_distant_squad_follower_can_request_a_detour_on_its_next_turn(self):
+        _,bots,ai,uid=setup()
+        ai.detailed=set()
+        ai.visibility=SimpleNamespace(walk=lambda start,end:None)
+        point=bots.actors[uid]['position']
+        goal=(point[0]+3000,*point[1:])
+        ai.brain_for(uid,100)
+        ai.walk_towards(uid,goal,.5,now=100)
+        self.assertFalse(ai.navigation_jobs)
+        ai.walk_towards(uid,goal,.5,now=103.5)
+        self.assertIn(uid,ai.navigation_jobs)
 
     def test_active_combat_bot_runs_toward_next_circle(self):
         game,bots,ai,uid=setup()

@@ -6,7 +6,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from offline_bot_navigation import local_route
+from offline_bot_navigation import LocalDetour
 from offline_bot_ai import Brain
 from offline_bot_inventory import BotInventory
 from offline_bot_parcels import BotParcels
@@ -260,9 +260,10 @@ class BotSurvivalTests(unittest.TestCase):
         visibility=StaticVisibility(Flat(),[(400,0,6600,120)])
         start=(0,0,6505)
         goal=(1000,0,6505)
-        # Verify the complete route independently of the production time budget.
-        with patch('offline_bot_navigation.time.perf_counter',return_value=0):
-            route=local_route(visibility,start,goal)
+        search=LocalDetour(start,goal)
+        for _ in range(100):
+            route=search.advance(visibility)
+            if route is not None:break
         self.assertTrue(route)
         self.assertEqual(route[-1],goal)
         self.assertTrue(any(point[1] for point in route))
