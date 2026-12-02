@@ -11,7 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import local_server
 from offline_population import WorldPopulation
@@ -106,6 +106,41 @@ class ServicePacingTests(unittest.TestCase):
             self.assertEqual([json.loads(line)['event'] for line in path.read_text().splitlines()],
                              ['bot_ai','listening','connection_ended'])
 
+    def test_quiet_sessions_do_not_start_raw_capture_workers(self):
+        from service_log import CaptureFile
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'packets.bin'
+            with CaptureFile(path, enabled=False) as capture:
+                capture.write(b'packet')
+                self.assertEqual(capture.dropped, 0)
+            self.assertFalse(path.exists())
+            with CaptureFile(path) as capture:
+                capture.write(b'packet')
+            self.assertEqual(path.read_bytes(), b'packet')
+
+    def test_mailbox_retries_file_errors_without_ending_the_game(self):
+        from service_mailbox import BufferedMailbox
+        mailbox = Mock()
+        retried = threading.Event()
+        mailbox.poll.side_effect = [PermissionError('file busy'), None]
+        mailbox.publish.side_effect = lambda _: retried.set()
+        hub = Mock()
+        worker = BufferedMailbox(mailbox, hub)
+        try:
+            worker.publish({'ready': True})
+            deadline = time.perf_counter()+2
+            while worker.status_error() != 'file busy' and time.perf_counter() < deadline:
+                time.sleep(.005)
+            self.assertEqual(worker.status_error(), 'file busy')
+            self.assertTrue(retried.wait(2))
+            while worker.status_error() is not None and time.perf_counter() < deadline:
+                time.sleep(.005)
+            self.assertIsNone(worker.status_error())
+            self.assertTrue(worker.thread.is_alive())
+            mailbox.publish.assert_called_with({'ready': True})
+        finally:
+            worker.close()
+
     def test_cadence_coalesces_missed_work_and_does_not_follow_packet_rate(self):
         cadence = ServiceCadence()
         calls = sum(cadence.due('population', i / 10000) for i in range(10000))
@@ -114,6 +149,15 @@ class ServicePacingTests(unittest.TestCase):
         self.assertFalse(cadence.due('population', 30))
         self.assertTrue(cadence.due('position', 30))
         self.assertTrue(cadence.due('control', 30))
+
+    def test_background_overrun_defers_world_work_without_consuming_its_turn(self):
+        cadence = ServiceCadence()
+        with patch('service_pacing.time.perf_counter', return_value=1.016), \
+                patch('service_pacing.time.monotonic', return_value=1.016):
+            self.assertFalse(cadence.background_due('population', 1.010))
+            self.assertTrue(cadence.due('combat'))
+            self.assertTrue(cadence.background_due('population', 1.026))
+            self.assertFalse(cadence.background_due('population', 1.026))
 
     def test_aircraft_does_not_schedule_indoor_geometry(self):
         from types import SimpleNamespace

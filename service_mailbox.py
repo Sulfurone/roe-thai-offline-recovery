@@ -12,22 +12,27 @@ class BufferedMailbox:
         self.thread.start()
 
     def run(self):
-        try:
-            while True:
+        while True:
+            try:
                 self.mailbox.poll(self.hub)
                 snapshot = self.latest
                 if snapshot is not None:
                     self.mailbox.publish(snapshot)
-                if self.stopped.wait(.05):
-                    if self.latest is not None:
+            except (OSError, ValueError) as error:
+                self.error = error
+            else:
+                self.error = None
+            if self.stopped.wait(.25 if self.error is not None else .05):
+                if self.latest is not None:
+                    try:
                         self.mailbox.publish(self.latest)
-                    return
-        except (OSError, ValueError) as error:
-            self.error = error
+                    except (OSError, ValueError):
+                        pass
+                return
 
-    def poll(self, hub):
-        if self.error is not None:
-            raise OSError('Menu file worker failed') from self.error
+    def status_error(self):
+        error = self.error
+        return str(error) if error is not None else None
 
     def publish(self, snapshot):
         self.latest = snapshot

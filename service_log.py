@@ -71,15 +71,16 @@ class ServiceLog:
 
 
 class CaptureFile:
-    def __init__(self, path):
+    def __init__(self, path, *, enabled=True):
         self.path = path
-        self.pending = queue.Queue(maxsize=4096)
+        self.pending = queue.Queue(maxsize=4096) if enabled else None
         self.error = None
         self.dropped = 0
-        self.thread = threading.Thread(target=self.run, name='packet-files', daemon=True)
+        self.thread = threading.Thread(target=self.run, name='packet-files', daemon=True) if enabled else None
 
     def __enter__(self):
-        self.thread.start()
+        if self.thread is not None:
+            self.thread.start()
         return self
 
     def run(self):
@@ -103,6 +104,8 @@ class CaptureFile:
             self.error = error
 
     def write(self, data):
+        if self.pending is None:
+            return
         if self.error is not None:
             self.dropped+=1
             return
@@ -110,6 +113,8 @@ class CaptureFile:
         except queue.Full:self.dropped+=1
 
     def __exit__(self, *args):
+        if self.thread is None:
+            return
         while self.thread.is_alive():
             try:
                 self.pending.put(None, timeout=.1)

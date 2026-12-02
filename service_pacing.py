@@ -9,6 +9,7 @@ import time
 
 
 class ServiceCadence:
+    BACKGROUND_SECONDS = .010
     INTERVALS = dict(position=.05, control=.1, population=.2, landing_loot=.2, world_send=.04, ai=.05, combat=.025,
                      zones=.1, recovery=.05, statistics=5.)
 
@@ -37,6 +38,10 @@ class ServiceCadence:
             return False
         self.next[name] = now + interval
         return True
+
+    def background_due(self, name, deadline, *, interval=None):
+        # Leave deferred work due so it can run after the next input poll.
+        return time.perf_counter() < deadline and self.due(name, interval=interval)
 
 
 class LandingTraffic:

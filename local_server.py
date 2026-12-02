@@ -70,7 +70,7 @@ def main():
                         help='Opt-in reversible self-read coordinate DLL; requires a local build and closed game')
     parser.add_argument('--seconds', type=int, default=75)
     parser.add_argument('--trace-transport', action='store_true',
-                        help='Write per-packet text diagnostics when launching the game')
+                        help='Capture raw packets and per-packet diagnostics when launching the game')
     parser.add_argument('--port', type=int, default=8001,
                         help='Loopback port for this experiment (old clients use 8001)')
     parser.add_argument('--launch', action='store_true')
@@ -737,8 +737,8 @@ def main():
             except socket.timeout:
                 continue
             number += 1
-            with connection, CaptureFile(folder / f'{number}-received.bin') as received_raw, \
-                    CaptureFile(folder / f'{number}-application.bin') as application_raw:
+            with connection, CaptureFile(folder / f'{number}-received.bin', enabled=trace_transport) as received_raw, \
+                    CaptureFile(folder / f'{number}-application.bin', enabled=trace_transport) as application_raw:
                 connection.setblocking(False)
                 read_timeout=min(45,max(1,deadline-time.monotonic()))
                 last_read_progress_at=time.monotonic()
@@ -749,6 +749,7 @@ def main():
                 work_counts=dict(packets=0,population=0,control=0,position=0,ai_packets=0)
                 max_ai_batch=max_world_batch=0
                 last_message_id=None
+                mailbox_error=None
                 work_started=time.monotonic()
                 max_loop_seconds=max_background_seconds=max_dispatch_seconds=0.
                 phase_max=dict(position=0.,control=0.,population=0.,landing_loot=0.,world_send=0.,ai=0.,ai_send=0.)
@@ -987,9 +988,8 @@ def main():
                     replies=gameplay.tick()
                     if control is not None and gameplay.seated!=was_seated:
                         control.update(seated=gameplay.seated)
+                    send_application_batch(writer,replies,key)
                     for response_id,response_body in replies:
-                        response=struct.pack('>IHI',1,response_id,response_id)+response_body
-                        send(writer,0,body=encrypt(response,key))
                         emit('gameplay_timer_response_sent',message_id=response_id,
                              body_bytes=len(response_body),seated=gameplay.seated,
                              diagnostic=('initial life state' if response_id==0x1069
@@ -1052,7 +1052,7 @@ def main():
                              ready_delay=args.environment_weather_ready_delay,
                              position_reports=weather.position_reports)
                 def send_control_commands():
-                    nonlocal bot_settings, preferred_hour
+                    nonlocal bot_settings, preferred_hour, mailbox_error
                     if control is None:
                         return
                     snapshot = control_session.snapshot()
@@ -1062,7 +1062,13 @@ def main():
                                              and time.monotonic() >= control_ready_after)
                     control.update(**snapshot)
                     if mailbox is not None:
-                        mailbox.poll(control)
+                        error = mailbox.status_error()
+                        if error != mailbox_error:
+                            if error is None:
+                                emit('control_mailbox_recovered')
+                            else:
+                                emit('control_mailbox_error',reason=error)
+                            mailbox_error = error
                     if not snapshot['connected']:
                         if mailbox is not None:
                             mailbox.publish(control.snapshot())
@@ -1137,6 +1143,8 @@ def main():
                                 match_scene_sent = True
                             emit('lobby_start_push_sent', message_id=push_id, body_bytes=len(push_body), source=str(push_path))
                         loop_started=time.monotonic()
+                        loop_measured=time.perf_counter()
+                        background_deadline=loop_measured+ServiceCadence.BACKGROUND_SECONDS
                         world_turn = True
                         if loaded_pushes_sent and (population is not None or ai is not None):
                             incoming = reader.pending or bool(select.select([connection], [], [], 0)[0])
@@ -1188,13 +1196,14 @@ def main():
                         sent_landing_loot = False
                         if (landing_priority and landing_traffic.loot_position is not None
                                 and world_turn and not pending_landing_loot and not writer.pending
-                                and cadence.due('landing_loot')):
-                            phase_started=time.monotonic()
+                                and cadence.background_due('landing_loot',background_deadline)):
+                            phase_started=time.perf_counter()
                             pending_landing_loot.extend(population.landing_loot(
-                                landing_traffic.loot_position,phase_started))
-                            phase_max['landing_loot']=max(phase_max['landing_loot'],time.monotonic()-phase_started)
+                                landing_traffic.loot_position,time.monotonic()))
+                            phase_max['landing_loot']=max(phase_max['landing_loot'],time.perf_counter()-phase_started)
                         if (pending_landing_loot and world_turn and not writer.pending
-                                and select.select([], [connection], [], 0)[1] and cadence.due('world_send')):
+                                and cadence.background_due('world_send',background_deadline)
+                                and select.select([], [connection], [], 0)[1]):
                             loot_batch = [pending_landing_loot.popleft()
                                           for _ in range(min(LandingTraffic.NEAR_LOOT_BATCH,len(pending_landing_loot)))]
                             send_application_batch(writer,loot_batch,key)
@@ -1207,9 +1216,9 @@ def main():
                             phase_max['control']=max(phase_max['control'],time.monotonic()-phase_started)
                         if (zones is not None and state=='transport_ready' and loaded_pushes_sent
                                 and cadence.due('zones')):
-                            for response_id,response_body in zones.tick():
-                                response=struct.pack('>IHI',1,response_id,response_id)+response_body
-                                send(writer,0,body=encrypt(response,key))
+                            zone_replies = zones.tick()
+                            send_application_batch(writer,zone_replies,key)
+                            for response_id,_ in zone_replies:
                                 emit('local_zone_state_sent',message_id=response_id,**zones.last_event)
                             if match_weather is not None and gameplay.vitals.current:
                                 change=match_weather.tick(time.monotonic(),zones.started)
@@ -1220,9 +1229,7 @@ def main():
                                     emit('match_weather_changed',weather_id=match_weather.current,
                                          transition_seconds=match_weather.TRANSITION)
                             if zone_damage is not None:
-                                for response_id,response_body in zone_damage.tick():
-                                    response=struct.pack('>IHI',1,response_id,response_id)+response_body
-                                    send(writer,0,body=encrypt(response,key))
+                                send_application_batch(writer,zone_damage.tick(),key)
                                 for event in zone_damage.events:
                                     emit('local_zone_damage',**event)
                             if supplies is not None:
@@ -1241,18 +1248,20 @@ def main():
                         if (ai is not None and state=='transport_ready' and loaded_pushes_sent and world_turn
                                 and not sent_landing_loot
                                 and not writer.pending
-                                and cadence.due('ai',interval=.22 if pace_landing_world else None)
+                                and cadence.background_due('ai',background_deadline,
+                                                           interval=.22 if pace_landing_world else None)
                                 and select.select([], [connection], [], 0)[1]):
-                            phase_started=time.monotonic()
-                            clock_packet=ai.sync_motion_clock(phase_started)
+                            phase_started=time.perf_counter()
+                            now=time.monotonic()
+                            clock_packet=ai.sync_motion_clock(now)
                             replies=[clock_packet] if clock_packet is not None else []
                             events = []
                             if not pending_world:
-                                replies.extend(ai.tick(phase_started,quiet=landing_priority or defer_distant,
+                                replies.extend(ai.tick(now,quiet=landing_priority or defer_distant,
                                                        settling=pace_landing_world))
                                 events = ai.events
-                            phase_max['ai']=max(phase_max['ai'],time.monotonic()-phase_started)
-                            phase_started=time.monotonic()
+                            phase_max['ai']=max(phase_max['ai'],time.perf_counter()-phase_started)
+                            phase_started=time.perf_counter()
                             send_application_batch(writer,replies,key)
                             work_counts['ai_packets']+=len(replies)
                             max_ai_batch=max(max_ai_batch,len(replies))
@@ -1261,26 +1270,26 @@ def main():
                                     emit('bot_ai_response_sent',message_id=response_id,body_bytes=len(response_body))
                             for event in events:
                                 emit('bot_ai',**event)
-                            phase_max['ai_send']=max(phase_max['ai_send'],time.monotonic()-phase_started)
+                            phase_max['ai_send']=max(phase_max['ai_send'],time.perf_counter()-phase_started)
                         if (population is not None and state == 'transport_ready' and loaded_pushes_sent
                                 and world_turn and not pending_world and not writer.pending
-                                and cadence.due('population')):
+                                and cadence.background_due('population',background_deadline)):
                             work_counts['population']+=1
-                            phase_started=time.monotonic()
+                            phase_started=time.perf_counter()
                             if landing_priority:
-                                packets=population.tick_landing_peers(phase_started)
+                                packets=population.tick_landing_peers(time.monotonic())
                             elif settling_landing:
                                 packets=population.tick(settling=True)
                             else:
                                 packets=population.tick()
                             pending_world.extend(packets)
                             world_batch_total = len(pending_world)
-                            phase_max['population']=max(phase_max['population'],time.monotonic()-phase_started)
+                            phase_max['population']=max(phase_max['population'],time.perf_counter()-phase_started)
                         if (pending_world and world_turn and not writer.pending
-                                and cadence.due('world_send',interval=LandingTraffic.INTERVAL
-                                                if pace_landing_world else None)
+                                and cadence.background_due('world_send',background_deadline,
+                                                           interval=LandingTraffic.INTERVAL if pace_landing_world else None)
                                 and select.select([], [connection], [], 0)[1]):
-                            phase_started=time.monotonic()
+                            phase_started=time.perf_counter()
                             if pace_landing_world:
                                 replies = landing_traffic.world_batch(pending_world,gameplay.ground_loot.stacks,
                                                                       gameplay.self_position or gameplay.player_position)
@@ -1294,7 +1303,7 @@ def main():
                                      ground_items=len(gameplay.ground_loot.stacks),vehicles=population.auto_vehicles,
                                      peers=len(bots.actors) if bots is not None else 0,
                                      active_peers=sum(1 for _ in bots.active_actors()) if bots is not None else 0)
-                            phase_max['world_send']=max(phase_max['world_send'],time.monotonic()-phase_started)
+                            phase_max['world_send']=max(phase_max['world_send'],time.perf_counter()-phase_started)
                         if survivors is not None and state=='transport_ready' and loaded_pushes_sent and not pending_world:
                             for response_id,response_body in survivors.tick():
                                 response=struct.pack('>IHI',1,response_id,response_id)+response_body
@@ -1353,7 +1362,7 @@ def main():
                                 _, preset, transition, _ = struct.unpack('>4I', deferred_weather[1])
                                 emit('weather_after_audio_reset', weather_id=preset,
                                      transition_seconds=transition)
-                        max_background_seconds=max(max_background_seconds,time.monotonic()-loop_started)
+                        max_background_seconds=max(max_background_seconds,time.perf_counter()-loop_measured)
                         if not reader.pending:
                             if ((reader.partial or state!='transport_ready')
                                     and time.monotonic()-last_read_progress_at>=read_timeout):
@@ -1388,7 +1397,7 @@ def main():
                         if incoming_frame is None:
                             continue
                         command, extension, body, encrypted_length, packet = incoming_frame
-                        dispatch_started=time.monotonic()
+                        dispatch_started=time.perf_counter()
                         received_raw.write(packet)
                         work_counts['packets']+=1
                         if trace_transport or command!=0:
@@ -1900,8 +1909,9 @@ def main():
                             break
                         else:
                             emit('unhandled_command', command=command)
-                        max_loop_seconds=max(max_loop_seconds,time.monotonic()-loop_started)
-                        max_dispatch_seconds=max(max_dispatch_seconds,time.monotonic()-dispatch_started)
+                        measured=time.perf_counter()
+                        max_loop_seconds=max(max_loop_seconds,measured-loop_measured)
+                        max_dispatch_seconds=max(max_dispatch_seconds,measured-dispatch_started)
                 except (EOFError, OSError, ValueError) as error:
                     emit('connection_ended', state=state, reason=str(error),error_type=type(error).__name__,
                          windows_error=getattr(error,'winerror',None),last_message_id=last_message_id)
