@@ -206,6 +206,8 @@ class ServicePacingTests(unittest.TestCase):
                     '--gameplay-reload-seconds','.15']
             errors = queue.Queue(); output = io.StringIO(); calls = []
             original_tick = WorldPopulation.tick
+            original_landing_loot = WorldPopulation.landing_loot
+            landing_entities = set()
             added_burst = False
             first_batch_marker = struct.pack('>QI', 0x100, 1)
             last_batch_marker = struct.pack('>QI', 0x100, 2)
@@ -229,8 +231,15 @@ class ServicePacingTests(unittest.TestCase):
                 try: local_server.main()
                 except BaseException as error: errors.put(error)
 
+            def track_landing_loot(population, position, now):
+                replies = original_landing_loot(population, position, now)
+                landing_entities.update(struct.unpack_from('>Q', body, 4)[0]
+                                        for mid, body in replies if mid == 0x821)
+                return replies
+
             with patch.object(local_server,'__file__',str(root/'recovery/local_server.py')), \
                     patch('sys.argv',argv), patch.object(WorldPopulation,'tick',slow_tick), \
+                    patch.object(WorldPopulation,'landing_loot',track_landing_loot), \
                     patch.object(local_server,'OverlayProcess',return_value=contextlib.nullcontext()), \
                     contextlib.redirect_stdout(output), contextlib.ExitStack() as cleanup:
                 server = threading.Thread(target=serve,daemon=True);server.start()
@@ -256,22 +265,23 @@ class ServicePacingTests(unittest.TestCase):
 
                     vehicle_uid = None
 
-                    def receive_until(wanted,limit):
+                    def receive_until(wanted,limit,*,landing_only=False):
                         nonlocal vehicle_uid
                         while time.monotonic()<limit:
                             _,_,cipher,*_=read_frame(client)
                             app=decrypt(cipher,bytes(16));mid=struct.unpack_from('>H',app,4)[0]
                             if mid==0x654b and vehicle_uid is None:
                                 vehicle_uid=struct.unpack_from('>Q',app,10)[0]
-                            if mid==wanted:return app[10:]
+                            if landing_only and mid==0x2c:
+                                self.fail('Landing loot was delayed until after the peer backlog')
+                            if mid==wanted and (not landing_only or struct.unpack_from('>Q',app,14)[0] in landing_entities):
+                                return app[10:]
                         self.fail(f'No {wanted:#x} response')
 
                     client.sendall(request(0xdcd,bytes(4)))
                     client.sendall(request(0x2a,struct.pack('>I3i',1,325800,271700,6501)))
-                    receive_until(0x821,time.monotonic()+2)
-                    self.assertEqual(receive_until(0x2b,time.monotonic()+2),first_batch_marker)
                     if landing:
-                        loot=receive_until(0x821,time.monotonic()+2)
+                        loot=receive_until(0x821,time.monotonic()+2,landing_only=True)
                         entity,name_size=struct.unpack_from('>QI',loot,4)
                         position=struct.unpack_from('>3i',loot,16+name_size+10)
                         pickup=struct.pack('>IIQBHB3iB',entity,0,0,0,0,1,*position,0)
@@ -284,6 +294,8 @@ class ServicePacingTests(unittest.TestCase):
                         if not errors.empty():raise errors.get()
                         self.assertIn('"event": "landing_loot_sent"',output.getvalue())
                         return
+                    receive_until(0x821,time.monotonic()+2)
+                    self.assertEqual(receive_until(0x2b,time.monotonic()+2),first_batch_marker)
                     client.sendall(request(0x6f57,struct.pack('>II',17415,1)))
                     self.assertEqual(receive_until(0x6f55,time.monotonic()+2),struct.pack('>5I',17415,1,1,0,0))
                     pickup=struct.pack('>IIQBHB3iB',0x400001,0,0,0,0,1,325800,271700,6501,0)
