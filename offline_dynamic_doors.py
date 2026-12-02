@@ -53,6 +53,28 @@ def read_doors(path):
     return result
 
 
+def read_destructibles(path):
+    root=read_scene(Path(path),'EntityStatusInPxScene')
+    result={}
+    for row in root.iter('mTable'):
+        name=row.get('mEntityFullName','').rsplit('.',1)[-1]
+        match=re.fullmatch(r'((?:RO_Roadblocks_001|FA_object_010[a-g]|FM_object_02e|MJ_Lowwall_[a-z0-9_]+)_DM)_mesh[0-9a-f]+',name,re.I)
+        if match is None:continue
+        status=row.find('mDestructStatus')
+        if status is None or status.get('mType')!='EStatus_IRREVERSIBLE':continue
+        parts=tuple((int(part.get('mDamageThreshold')),int(part.get('mPartStatus')))
+                    for part in status.findall('mPartStatus/mPartStatus'))
+        if not 1<=len(parts)<=9 or any(not 0<threshold<=health<=1000000 for threshold,health in parts):
+            continue
+        entity=int(row.get('mID'))
+        if not 0<entity<2**24 or entity in result:raise ValueError('Invalid destructible entity ID')
+        instance=Instance('Data/Scene/general/building/'+match[1]+'_collision.xml',
+                          tuple(float(row.get('mPos'+a)) for a in 'XYZ'),
+                          tuple(float(row.get('mRotate'+a)) for a in 'XYZ'),float(row.get('mScale')))
+        result[entity]=Door(entity,instance,(0.,)*3,0,parts)
+    return result
+
+
 class DynamicDoors:
     CELL=1000
 
@@ -104,7 +126,7 @@ class DynamicDoors:
             health=self.health.get(door.entity)
             for shape in model.shapes:
                 part=0 if len(door.parts)==1 else shape.part
-                if (part is None or health is not None and not health[part] or not shape.planes
+                if (part is None or part>=len(door.parts) or health is not None and not health[part] or not shape.planes
                         or 'physxThrough' in shape.flags):continue
                 fraction=plane_entry(a,b,shape.planes)
                 if fraction is not None and (closest is None or fraction<closest[0]):

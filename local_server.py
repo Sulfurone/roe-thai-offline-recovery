@@ -591,6 +591,7 @@ def main():
         parser.error('A random aircraft route requires the map-load aircraft spawn')
     glass_panes={}
     door_catalogue={}
+    destructible_catalogue={}
     if bot_visibility is not None and bot_visibility.doors is not None:
         door_catalogue={door.entity:door for door,_ in bot_visibility.doors.items}
     if bot_visibility is not None and bot_visibility.glass is not None:
@@ -601,8 +602,11 @@ def main():
             from offline_glass import read_glass
             glass_panes=read_glass(scene_entities)
             if args.gameplay_doors:
-                from offline_dynamic_doors import read_doors
+                from offline_dynamic_doors import read_destructibles,read_doors
                 door_catalogue={door.entity:door for door in read_doors(scene_entities)}
+                destructible_catalogue=read_destructibles(scene_entities)
+    elif bot_visibility is not None and bot_visibility.destructibles is not None and args.gameplay_doors:
+        destructible_catalogue={item.entity:item for item,_ in bot_visibility.destructibles.items}
     supply_template = None
     if args.world_supply_drops:
         try:
@@ -776,7 +780,7 @@ def main():
                 match_scene_sent = False
                 aircraft_origin = aircraft_end = None
                 gameplay = control_session = bots = combat = population = None
-                ai = parcels = blast = zones = match_weather = glass = supplies = None
+                ai = parcels = blast = zones = match_weather = glass = destructibles = supplies = None
                 zone_damage = survivors = round_result = environment = weather = weather_delivery = None
                 control_ready_after = None
                 posture_delta_sent = False
@@ -785,7 +789,7 @@ def main():
                 def reset_round():
                     nonlocal aircraft_origin, aircraft_end, gameplay, control_session
                     nonlocal bots, combat, population, ai, parcels, blast, zones
-                    nonlocal match_weather, glass, supplies, zone_damage, survivors, round_result
+                    nonlocal match_weather, glass, destructibles, supplies, zone_damage, survivors, round_result
                     nonlocal environment, weather, weather_delivery
                     nonlocal control_ready_after, posture_delta_sent, player_kills
                     nonlocal loaded_pushes_sent, map_load_count, map_pushes_sent, player_pushes_sent
@@ -945,13 +949,22 @@ def main():
                              unmatched=bot_visibility.doors.fallback,destructible=sum(bool(d.parts) for d in door_catalogue.values()))
                     if bot_visibility is not None and bot_visibility.glass is not None and glass is not None:
                         bot_visibility.glass.destroyed=glass.broken
+                    if destructible_catalogue:
+                        from offline_doors import SceneDamageState
+                        destructibles=SceneDamageState(destructible_catalogue)
+                        if bot_visibility is not None and bot_visibility.destructibles is not None:
+                            bot_visibility.destructibles.health=destructibles.health
+                            bot_visibility.destructibles.destroyed=destructibles.destroyed
+                            emit('world_destructible_collision_ready',objects=len(bot_visibility.destructibles.items),
+                                 unmatched=bot_visibility.destructibles.fallback)
                     if (args.gameplay_doors and combat is not None and bot_visibility is not None
-                            and (bot_visibility.doors is not None or bot_visibility.glass is not None)):
+                            and (bot_visibility.doors is not None or bot_visibility.glass is not None
+                                 or bot_visibility.destructibles is not None)):
                         from offline_glass import SceneShotDamage
-                        combat.scene_damage=SceneShotDamage(bot_visibility,gameplay.doors,glass)
+                        combat.scene_damage=SceneShotDamage(bot_visibility,gameplay.doors,glass,destructibles)
                     if bot_visibility is not None and bot_visibility.assets is not None:
                         emit('world_collision_ready',**bot_visibility.assets.summary,
-                             scope='Owned source primitives; unmatched shapes use conservative bounds; dynamic doors pending')
+                             scope='Owned source primitives; unmatched static shapes use conservative bounds')
                     if population is not None:
                         emit('world_population_ready',seed=world_seed,door_replies=args.gameplay_doors,
                              experimental_peers=args.world_bots,scope='Synthetic finite scenario, not original AI/collision')
@@ -1585,6 +1598,9 @@ def main():
                                     if (message_id==0x6f59 and glass is not None and gameplay.actor_ready
                                             and gameplay.vitals.current):
                                         gameplay_replies.extend(glass.handle(application[26:],gameplay.actor_uid))
+                                    if (message_id==0x6f59 and destructibles is not None and gameplay.actor_ready
+                                            and gameplay.vitals.current):
+                                        gameplay_replies.extend(destructibles.damage(application[26:],gameplay.actor_uid))
                                 if control is not None and gameplay.seated!=was_seated:
                                     control.update(seated=gameplay.seated)
                                 if (message_id==0x3e80 and application[26:27]==b'\1'

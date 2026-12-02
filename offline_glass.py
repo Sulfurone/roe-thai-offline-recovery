@@ -59,11 +59,13 @@ class GlassState:
 class SceneShotDamage:
     RANGE=6000  # centimetres
 
-    def __init__(self,visibility,doors,glass):
+    def __init__(self,visibility,doors,glass,destructibles=None):
         self.visibility=visibility
         self.doors=doors
         self.glass=glass
-        self.geometry=tuple(mesh for mesh in (visibility.doors,visibility.glass if glass else None)
+        self.destructibles=destructibles
+        self.geometry=tuple(mesh for mesh in (visibility.doors,visibility.glass if glass else None,
+                                             visibility.destructibles if destructibles else None)
                             if mesh is not None)
 
     def trace(self,origin,aim,speed,gravity,max_range):
@@ -96,6 +98,9 @@ class SceneShotDamage:
         context=struct.pack('<QI11fI',actor,part,*point,*unit,*point,float(damage),15000.,shot.serial)+bytes(12)
         if self.glass is not None and entity in self.glass.panes:
             return self.glass.handle(struct.pack('>4I',entity,1,damage,72)+context,actor)
+        if self.destructibles is not None and entity in self.destructibles.catalogue:
+            count=len(self.destructibles.catalogue[entity].parts)
+            return self.destructibles.apply(entity,count,part,damage,point,context)
         amounts=[0]*4
         amounts[part]=damage
         return self.doors.damage(struct.pack('>7I',entity,4,*amounts,72)+context,actor)

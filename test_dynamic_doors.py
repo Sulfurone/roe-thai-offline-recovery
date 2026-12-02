@@ -7,11 +7,44 @@ from types import SimpleNamespace
 
 from offline_collision import Instance,Model,primitive
 from offline_dynamic_doors import Door,DynamicDoors,read_doors
-from offline_doors import DoorState
+from offline_doors import DoorState,SceneDamageState
+from offline_glass import SceneShotDamage
 from offline_visibility import StaticVisibility
 
 
 class DoorCollisionTests(unittest.TestCase):
+    def test_low_barrier_takes_native_impact_or_bullet_and_clears_only_the_broken_part(self):
+        actor=0x1000000000100
+        origin=(0,0,7000)
+        barrier=Door(42,Instance('barrier.xml',origin,(0,0,0),1),(0.,)*3,0,((9,30),)*2)
+        model=Model([primitive('box',(0,100*part,70),extents=(2,46,70),part=part) for part in range(2)])
+        for vehicle in (False,True):
+            with self.subTest(vehicle=vehicle):
+                state=SceneDamageState({42:barrier})
+                scene=StaticVisibility(SimpleNamespace(height_at=lambda *_:6900),[])
+                scene.destructibles=DynamicDoors([barrier],SimpleNamespace(get=lambda _:model))
+                scene.destructibles.health=state.health
+                scene.destructibles.destroyed=state.destroyed
+                broken_ray=((-300,0,7080),(300,0,7080))
+                intact_ray=((-300,100,7080),(300,100,7080))
+                self.assertFalse(scene.clear(*broken_ray))
+                self.assertFalse(scene.clear(*intact_ray))
+                if vehicle:
+                    context=struct.pack('<QI11fI',actor,0,-2.,0.,7080.,1.,0.,0.,-2.,0.,7080.,7000.,55000.,1)+bytes(12)
+                    report=struct.pack('>5I',42,2,7000,0,72)+context
+                    self.assertEqual(state.damage(report,actor+1),[])
+                    replies=state.damage(report,actor)
+                    self.assertEqual(state.damage(report,actor),[])
+                else:
+                    shots=SceneShotDamage(scene,DoorState(),None,state)
+                    hit=shots.trace(*broken_ray,80000,0,600)
+                    self.assertEqual(hit[:2],(42,0))
+                    replies=shots.apply(SimpleNamespace(scene=hit,weapon=10201,serial=1),actor)
+                self.assertEqual([code for code,_ in replies],[0x6f56])
+                self.assertEqual(struct.unpack_from('>7I',replies[0][1]),(1,42,0,2,0,30,72))
+                self.assertTrue(scene.clear(*broken_ray))
+                self.assertFalse(scene.clear(*intact_ray))
+
     def test_damage_uses_hit_position_and_preserves_open_state_and_other_parts(self):
         door=Door(67,Instance('door.xml',(0,0,7000),(0,0,0),1),(0,-1.68,1.68),0,((9,30),)*4)
         state=DoorState({door.entity:door})

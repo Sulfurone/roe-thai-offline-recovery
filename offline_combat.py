@@ -12,6 +12,7 @@ import time
 from offline_hit_reports import character_hit
 from offline_armour import local_region
 from offline_bullet_cover import bullet_path_clear
+from offline_doors import scene_hit
 from offline_weapons import MUZZLE_VELOCITIES,WEAPONS
 
 
@@ -222,15 +223,10 @@ class BotCombat:
 
     def suppress_duplicate_scene_hit(self,body,now=None):
         now=time.monotonic() if now is None else now
-        if len(body) not in (88,96,100,108) or self.scene_damage is None:return False
-        entity,count=struct.unpack_from('>2I',body)
-        size_offset=8+count*4
-        if count not in (1,4) or len(body)-(size_offset+4) not in (72,80):return False
-        if struct.unpack_from('>I',body,size_offset)[0]!=72:return False
-        actor,part,*impact=struct.unpack_from('<QI3f',body,size_offset+4)
-        if actor!=self.game.actor_uid or part>=count or not all(map(math.isfinite,impact)):return False
-        values=struct.unpack_from(f'>{count}I',body,8)
-        if not 0<values[part]<=1000000 or sum(values)!=values[part]:return False
+        if self.scene_damage is None:return False
+        hit=scene_hit(body,self.game.actor_uid)
+        if hit is None:return False
+        entity,_,part,_,impact,_=hit
         for shot in self.shots:
             if (shot.scene is not None and 0<=now-shot.time<=1 and shot.scene[:2]==(entity,part)
                     and math.dist(shot.scene[2],impact)<=80):

@@ -15,6 +15,7 @@ class StaticVisibility:
         self.assets=assets
         self.doors=None
         self.glass=None
+        self.destructibles=None
         self.bounds=tuple(dict.fromkeys(tuple(row) for row in bounds))
         self.grid={}
         self.local_grid={}
@@ -49,22 +50,24 @@ class StaticVisibility:
                 if instance not in entries:entries.append(instance)
         if not bounds:raise ValueError('Static scene has no occlusion bounds')
         assets=CollisionAssets(archives) if archives is not None else None
-        doors=[];panes={}
+        doors=[];panes={};destructibles={}
         entity_path=Path(path).with_name('ENTITYSTATUSINPXSCENE.XML')
         if assets is not None:
             if entity_path.is_file():
-                from offline_dynamic_doors import read_doors
+                from offline_dynamic_doors import read_destructibles,read_doors
                 from offline_glass import read_glass_instances
                 doors=read_doors(entity_path)
                 panes=read_glass_instances(entity_path)
+                destructibles=read_destructibles(entity_path)
             assets.prepare([i.path for rows in instances.values() for i in rows if i is not None]
                            +[door.instance.path for door in doors]
-                           +[pane.instance.path for pane in panes.values()])
+                           +[item.instance.path for item in (*panes.values(),*destructibles.values())])
         result=cls(terrain,bounds,instances,assets)
-        if doors or panes:
+        if doors or panes or destructibles:
             from offline_dynamic_doors import DynamicDoors
             if doors:result.doors=DynamicDoors(doors,assets)
             if panes:result.glass=DynamicDoors(panes.values(),assets)
+            if destructibles:result.destructibles=DynamicDoors(destructibles.values(),assets)
         return result
 
     def candidates(self,start,end,padding=0):
@@ -111,6 +114,7 @@ class StaticVisibility:
 
     def geometry_clear(self,start,end,padding,mode,bounds):
         if self.doors is not None and self.doors.blocks(start,end,padding,mode):return False
+        if self.destructibles is not None and self.destructibles.blocks(start,end,padding,mode):return False
         for bound in bounds:
             x,y,z,radius=bound
             if self.distance_to_segment((x,y,z),start,end)>radius+padding:continue

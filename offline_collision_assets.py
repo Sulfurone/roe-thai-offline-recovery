@@ -47,7 +47,10 @@ def parse_model(root):
     shapes=[]
     for actor in actors:
         if actor.get('mUsage')!='PhysActorDesc::eSTATIC':raise ValueError('Nonstatic collision actor')
-        label=re.fullmatch(r'.*door.*_p([1-4])_collision',actor.get('mName',''),re.I)
+        label=re.fullmatch(r'(?:.*door.*|RO_Roadblocks_001|FA_object_010[a-g](?:_DM)?|FM_object_02e|MJ_Lowwall_[a-z0-9_]+_DM)_p([1-9])_collision',
+                           actor.get('mName',''),re.I)
+        if label is None:
+            label=re.fullmatch(r'(?:MJ_Lowwall_002_b|FA_object_010e_DM)_0([1-5])_collision',actor.get('mName',''),re.I)
         part=int(label[1])-1 if label else None
         actor_position=vector(actor.find('mLocalPosition'),'xyz',(0,0,0))
         actor_rotation=quaternion(vector(actor.find('mLocalRotation'),'xyzw',(0,0,0,1)))
